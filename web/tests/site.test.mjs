@@ -211,6 +211,19 @@ test("Pages and IndexNow files exist", () => {
   assert.match(read("llms.txt"), /not affiliated/);
 });
 
+// 6 Dec 2026: /ghostty-for-windows/ sat at position 16 for "ghostty windows" with 377 words in
+// <main>. The page that answers a real search must say enough to rank, so it keeps a floor.
+test("the Ghostty for Windows page carries a full answer", () => {
+  const { html } = built.find(({ page }) => page.slug === "ghostty-for-windows/");
+  const main = html.match(/<main[^>]*>([\s\S]*?)<\/main>/)[1];
+  const words = main
+    .replace(/<(script|style)[\s\S]*?<\/\1>/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .split(/\s+/)
+    .filter(Boolean).length;
+  assert.ok(words >= 700, `ghostty-for-windows has ${words} words in <main>, floor is 700`);
+});
+
 // Right to left stops at the alternate screen and at IME composition, so "full"
 // is false, and the page that covers Arabic has to name the limit.
 test("nothing claims more Arabic support than the renderer has", () => {

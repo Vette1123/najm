@@ -103,7 +103,7 @@ export const pages = [
     title: "Ghostty for Windows: native builds you can install today",
     description:
       "Ghostty has no official Windows release yet. Najm is a signed native Win32 terminal built on Ghostty's core, using the same config syntax and themes.",
-    updated: "2026-10-31",
+    updated: "2026-12-06",
     faq: [
       [
         "Does Ghostty run on Windows?",
@@ -112,6 +112,26 @@ export const pages = [
       [
         "Can I use my Ghostty config in Najm?",
         "Yes, for most of it. Najm reads the same syntax from %LOCALAPPDATA%\\najm\\config.ghostty, so most options and themes work as they are. Options tied to macOS or Linux do not apply.",
+      ],
+      [
+        "Where do I download Ghostty for Windows?",
+        "Najm's installer and portable ZIP are on its GitHub releases page. Download the setup .exe for x64, run it, and open Najm from the Start menu.",
+      ],
+      [
+        "Is Najm free?",
+        "Yes. Najm is free and open source under the MIT license, like Ghostty and Noctty.",
+      ],
+      [
+        "Does it work with WSL, PowerShell and Git Bash?",
+        "Yes. Najm finds PowerShell 7, Windows PowerShell, cmd, Git Bash and every WSL distro on its own, and opens each in a tab or split.",
+      ],
+      [
+        "Why does Windows warn me when I run the installer?",
+        "Najm signs its builds with its own certificate, which SmartScreen does not know yet. Click More info, then Run anyway. You can check the file first against SHA256SUMS-windows-x64.txt in the same release.",
+      ],
+      [
+        "Does it work over Remote Desktop?",
+        "Yes. Where OpenGL 4.3 is not available, as in Remote Desktop or a VM without 3D acceleration, Najm uses its Direct3D 11 renderer, which is in beta.",
       ],
     ],
   },

@@ -26,6 +26,30 @@
         <li>A Direct3D 11 renderer (beta) for machines without OpenGL 4.3, such as Remote Desktop sessions and VMs without 3D acceleration.</li>
       </ul>
 
+      <h2>Install it</h2>
+      <p>Najm runs on Windows 10 version 1809 or later and on Windows 11, on x64. It is not in WinGet, Scoop or Chocolatey; every build comes from the project's GitHub releases.</p>
+      <ol>
+        <li>Download <code>najm-&lt;version&gt;-windows-x64-setup.exe</code> from the <a href="{{repo}}/releases/latest">latest release</a>.</li>
+        <li>Run it. Najm signs its builds with its own certificate, which Windows does not know yet, so SmartScreen shows "Windows protected your PC" the first time. Click <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+        <li>Open <strong>Najm</strong> from the Start menu. It finds PowerShell 7, Windows PowerShell, cmd, Git Bash and every WSL distro by itself.</li>
+      </ol>
+      <p>Prefer no installer? The same release has a portable ZIP. Unzip it anywhere and run <code>najm.exe</code>. To check a download before you run it, hash it and compare the result with its line in <code>SHA256SUMS-windows-x64.txt</code> from the same release:</p>
+      <div class="code"><pre>Get-FileHash .\najm-&lt;version&gt;-windows-x64-setup.exe -Algorithm SHA256</pre></div>
+      <p>The installer and every program file in it are signed by <code>CN=Najm Code Signing</code>, and the updater inside the app refuses anything signed by another key.</p>
+
+      <h2>What to expect on your machine</h2>
+      <p>The default renderer is Ghostty's OpenGL path, capped to your display's refresh rate so an idle terminal does not burn battery. It needs a GPU driver with OpenGL 4.3. On a machine that has none, such as a Remote Desktop session or a virtual machine without 3D acceleration, Najm switches to its Direct3D 11 renderer, which is still in beta.</p>
+      <p>The window is a native Win32 app rather than a port of the macOS or GTK interface. Tabs, splits, context menus, per-monitor DPI and IME input are Windows controls. Your windows, tabs, splits and working directories come back after a restart. <kbd>Ctrl+Shift+P</kbd> opens a command palette that reaches every action by name.</p>
+      <p>Najm sends no telemetry. Its only network call is the update check against its own GitHub releases, and you can turn that off.</p>
+
+      <h2>Where it differs from Ghostty on macOS and Linux</h2>
+      <ul>
+        <li>Options that only make sense on macOS or Linux, such as the macOS titlebar settings or GTK settings, do nothing on Windows.</li>
+        <li>The config lives in <code>%LOCALAPPDATA%\najm\config.ghostty</code>, not in <code>~/.config/ghostty</code>.</li>
+        <li>Copy and paste follow Ghostty's keys, <kbd>Ctrl+Shift+C</kbd> and <kbd>Ctrl+Shift+V</kbd>. One config line makes <kbd>Ctrl+V</kbd> paste text, files copied in Explorer and images the way Windows Terminal does, which lets tools like Claude Code attach screenshots.</li>
+        <li>Arabic and Hebrew read right to left in command output and at the prompt. The <a href="{{base}}/arabic-terminal-windows/">Arabic guide</a> covers the limits and the font to use.</li>
+      </ul>
+
       <h2>Move your config</h2>
       <p>Open the config file, then paste in the Ghostty lines you use:</p>
       <div class="code"><pre>notepad "$env:LOCALAPPDATA\najm\config.ghostty"</pre></div>
