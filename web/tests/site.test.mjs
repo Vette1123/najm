@@ -208,16 +208,29 @@ test("the social card stays under 150 KB", () => {
 // The body face moved off Geist (on every overused-font list) to IBM Plex Sans.
 test("every page preloads a font the build ships, and every @font-face file exists", () => {
   for (const { page, html } of built) {
-    const href = attr(html, /rel="preload" as="font"[^>]*href="([^"]+)"/);
-    assert.ok(href, `/${page.slug} preloads no font`);
-    const file = href.slice(BASE_PATH.length).replace(/^\//, "");
-    assert.ok(existsSync(join(out, file)), `/${page.slug} preloads missing ${file}`);
+    const hrefs = [...html.matchAll(/rel="preload" as="font"[^>]*href="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(hrefs.length, `/${page.slug} preloads no font`);
+    for (const href of hrefs) {
+      const file = href.slice(BASE_PATH.length).replace(/^\//, "");
+      assert.ok(existsSync(join(out, file)), `/${page.slug} preloads missing ${file}`);
+    }
+    // Arabic pages preload their Arabic face; English pages never pay for it.
+    const arabic = hrefs.some((href) => href.includes("ibm-plex-sans-arabic"));
+    assert.equal(arabic, page.lang === "ar", `/${page.slug} (${page.lang}) Arabic preload is ${arabic}`);
   }
   const css = read("styles.css");
   for (const [, src] of css.matchAll(/url\("(assets\/fonts\/[^"]+)"\)/g)) {
     assert.ok(existsSync(join(out, src)), `styles.css loads missing ${src}`);
   }
   assert.doesNotMatch(css, /Geist/);
+  // Only :lang(ar) names the Arabic face, so English pages never fetch it.
+  const named = [...css.matchAll(/font(?:-family)?:[^;{]*"IBM Plex Sans Arabic"[^;]*;/g)].map((m) => m.index);
+  const arRule = css.indexOf("html:lang(ar) {");
+  assert.ok(arRule > 0, "no html:lang(ar) rule");
+  for (const at of named) {
+    const inFace = css.lastIndexOf("@font-face", at) > css.lastIndexOf("}", at);
+    assert.ok(inFace || (at > arRule && at < css.indexOf("}", arRule)), `"IBM Plex Sans Arabic" named outside :lang(ar) at ${at}`);
+  }
 });
 
 test("Pages and IndexNow files exist", () => {

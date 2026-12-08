@@ -254,7 +254,7 @@ function shell(page, body, { indexable = true } = {}) {
   const homeHref = `${BASE_PATH}/${page.lang === "ar" ? "ar/" : ""}`;
   const menu = t.menu
     .map(([slug, label]) => {
-      const lang = label === "العربية" ? ' lang="ar"' : "";
+      const lang = label === "العربية" ? ' lang="ar" dir="rtl"' : "";
       return `<a href="${BASE_PATH}/${slug}"${lang}>${label}</a>`;
     })
     .join("");
@@ -298,6 +298,7 @@ function shell(page, body, { indexable = true } = {}) {
   <link rel="apple-touch-icon" href="${BASE_PATH}/apple-touch-icon.png" />
   <link rel="manifest" href="${BASE_PATH}/manifest.webmanifest" />
   <link rel="preload" as="font" type="font/woff2" href="${BASE_PATH}/assets/fonts/ibm-plex-sans.woff2" crossorigin />
+  ${page.lang === "ar" ? `<link rel="preload" as="font" type="font/woff2" href="${BASE_PATH}/assets/fonts/ibm-plex-sans-arabic-400.woff2" crossorigin />` : ""}
   ${preload}
   <link rel="stylesheet" href="${BASE_PATH}/styles.css" />
   <script src="${BASE_PATH}/copy.js" defer></script>
