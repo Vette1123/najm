@@ -1,8 +1,8 @@
 /* Najm's site. Dark only: the audience reads it beside a dark terminal, and
    the gold star on navy is the brand. Logical properties keep ar/ correct. */
 @font-face {
-  font-family: Geist;
-  src: url("assets/fonts/geist.woff2") format("woff2");
+  font-family: "IBM Plex Sans";
+  src: url("assets/fonts/ibm-plex-sans.woff2") format("woff2");
   font-weight: 400 600;
   font-display: swap;
 }
@@ -42,13 +42,13 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 400 1.0625rem/1.65 Geist, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font: 400 1.0625rem/1.65 "IBM Plex Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 :lang(ar) body,
 html:lang(ar) {
-  font-family: Geist, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif;
+  font-family: "IBM Plex Sans", "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif;
   line-height: 1.9;
 }
 
