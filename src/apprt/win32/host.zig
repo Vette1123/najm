@@ -220,6 +220,7 @@ const terminalDisconnectThunk = win32.terminalDisconnectThunk;
 const terminalReleaseThunk = win32.terminalReleaseThunk;
 const themeSurface = win32.themeSurface;
 const themepkg = @import("../../config/theme.zig");
+const thread_role = @import("../../sync/thread_role.zig");
 const titlebarButtonVisual = win32.titlebarButtonVisual;
 const titlebarCaptionFromHitTest = win32.titlebarCaptionFromHitTest;
 const titlebarRoleFromCaption = win32.titlebarRoleFromCaption;
@@ -297,9 +298,18 @@ const host_tab_overflow_button_width: i32 = (win32_theme.ThemeMetrics{}).tab_ove
 
 const host_overlay_query_height: i32 = (win32_theme.ThemeMetrics{}).height_overlay_query;
 
-pub const palette_catalog_capacity: usize = 768;
+/// The palette catalog's rows and the labels it copies (a tab's, a pane's, a
+/// theme's, a saved layout's title), held inline in the Host. Themes get what
+/// every other row leaves, less a reserve, and past it are left out with no
+/// message (`appendInstalledThemesToPalette`), so a theme pin bump checks
+/// both against its theme count (chrome-overlays.md, 2026-11-20
+/// PALETTE-CAPACITY). Sized for 819 themes (upstream v1.4.0's pin; the fork
+/// ships 590) in the heavy session `PaletteCapacityTest` builds: 865 other
+/// rows and 192 labels, and 64 saved layouts after them, leave 300 rows and
+/// 205 labels to spare.
+pub const palette_catalog_capacity: usize = 2048;
 
-const palette_catalog_label_capacity: usize = 768;
+const palette_catalog_label_capacity: usize = 1280;
 
 /// The program status badge a tab draws in its icon slot, in DIPs.
 const tab_status_badge_size: i32 = 10;
@@ -1151,6 +1161,17 @@ pub const Host = struct {
     banner_focused: bool = false,
     /// A new update notice to announce once the banner is on screen.
     banner_announce_pending: bool = false,
+    /// The message (`banner_text`) was raised behind a program's prompt,
+    /// which does not show it, and has not been painted since. No overlay's
+    /// line shows it (`overlayBannerText`), and an overlay's own clears
+    /// leave it (`clearOverlayBanner`: an overlay's open and close, a
+    /// palette keystroke, `submitOverlay`), until its first paint announces
+    /// it (`bannerPainted`) or a direct `setBanner` replaces or clears it,
+    /// a dismissal included. This flag alone owes that announcement:
+    /// `banner_announce_pending` is the update notice's.
+    banner_kept_from_prompt: bool = false,
+    /// Test-only: announcements of a kept message (`announceKeptBanner`).
+    test_kept_banner_announcements: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {},
     /// When the running `.info` countdown ends (`GetTickCount64`), null
     /// while none runs. See `syncBannerExpiry`.
     banner_expires_at: ?u64 = null,
@@ -4586,6 +4607,7 @@ pub const Host = struct {
     /// The insert bar answers UIA with its decorative element; the rest is
     /// the STATIC's.
     fn tabInsertMarkerProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+        thread_role.assertWindowProc();
         const data: usize = @bitCast(sys.GetWindowLongPtrW(hwnd, c.GWLP_USERDATA));
         const host: ?*Host = if (data == 0) null else @ptrFromInt(data);
         if (host) |v| {
@@ -5365,6 +5387,7 @@ pub const Host = struct {
             threadlocal var click_count: usize = 0;
             threadlocal var previous: WNDPROC = undefined;
             fn proc(h: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+                thread_role.assertWindowProc();
                 if (msg == c.WM_COMMAND) {
                     click_count += 1;
                     return 0;
@@ -5805,6 +5828,7 @@ pub const Host = struct {
         }
 
         fn proc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+            thread_role.assertWindowProc();
             for (panes, 0..) |pane, i| {
                 if (pane != hwnd) continue;
                 if (msg == c.WM_SIZE) {
@@ -5861,6 +5885,7 @@ pub const Host = struct {
         }
 
         fn proc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+            thread_role.assertWindowProc();
             if (msg == c.WM_SHOWWINDOW and wParam != 0) {
                 shows += 1;
                 at_show += take();
@@ -6073,6 +6098,7 @@ pub const Host = struct {
         }
 
         fn proc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+            thread_role.assertWindowProc();
             if (msg == c.WM_SHOWWINDOW and wParam != 0) {
                 var mine: RECT = undefined;
                 _ = sys.GetWindowRect(hwnd, &mine);
@@ -7053,12 +7079,18 @@ pub const Host = struct {
         try appendOwnedString(self.app.core_app.alloc, &self.banner_text, next_text);
         // This announces the banner itself, below.
         self.banner_announce_pending = false;
+        // A message raised behind a program's prompt is not shown there
+        // (`overlay_view.confirmBody`): it is kept, and announced at its
+        // first paint instead of now.
+        self.banner_kept_from_prompt = next_text != null and self.programConfirmOpen();
         // A new message gets a full countdown of its own, from its first
         // paint (`bannerPainted`).
         self.banner_painted = false;
         self.stopBannerExpiry();
         self.placeBanner(true);
-        if (self.banner_uia_provider) |provider| provider.raiseLiveRegionChanged();
+        if (!self.banner_kept_from_prompt) {
+            if (self.banner_uia_provider) |provider| provider.raiseLiveRegionChanged();
+        }
         // While an overlay is open, banner text is rendered inside the
         // overlay feedback lane rather than the ordinary host banner lane.
         if (self.overlay_mode != .none) self.invalidateOverlayText();
@@ -7073,8 +7105,13 @@ pub const Host = struct {
         // to put a banner raised mid-prompt on screen. Push it into the
         // control now instead of waiting for whatever runs `refreshChrome`
         // next, and announce it there: the host banner's own provider is
-        // on an HWND that stays hidden for the whole overlay.
-        if (self.overlay_mode == .confirm) {
+        // on an HWND that stays hidden for the whole overlay. A program's
+        // prompt shows no message in its line (`overlayBannerText`): one
+        // raised or cleared behind it changes nothing there, so there is
+        // nothing to push or announce, and a raised one is kept for the
+        // banner. On a user's prompt this call has already cleared the
+        // kept flag.
+        if (self.overlay_mode == .confirm and !self.programConfirmOpen()) {
             _ = chromeSyncOrLog("confirm body banner sync failed", self.syncOverlayHint());
             if (self.confirmBodyTextPlaced()) {
                 if (self.overlay_body_uia_provider) |provider| provider.raiseLiveRegionChanged();
@@ -7252,6 +7289,28 @@ pub const Host = struct {
         try std.testing.expect(bannerTestVisible(banner));
     }
 
+    /// The message an open overlay's line shows: one raised while it is
+    /// open, never one kept from a program's prompt
+    /// (`banner_kept_from_prompt`), which waits for the banner, whatever
+    /// overlay opens next, a user's own prompt included. A program's prompt
+    /// shows none: its body stays its own (`overlay_view.confirmBody`), and
+    /// nothing colours it.
+    pub fn overlayBannerText(self: *const Host) ?[:0]const u8 {
+        if (self.banner_kept_from_prompt or self.programConfirmOpen()) return null;
+        return self.banner_text;
+    }
+
+    /// Takes down the message an overlay's line showed, as the overlay
+    /// tidies up: as it opens or closes, at a palette keystroke
+    /// (`syncCommandPaletteBanner`), after a rename or jump is submitted
+    /// (`submitOverlay`). A kept message (`banner_kept_from_prompt`) was in
+    /// no overlay's line, so it stays for the banner. A new message, the
+    /// user's Dismiss and any other `setBanner` still end it.
+    pub fn clearOverlayBanner(self: *Host) !void {
+        if (self.banner_kept_from_prompt) return;
+        try self.setBanner(.none, null);
+    }
+
     /// Whether the banner child belongs on screen: message, mode or update
     /// text exists and no overlay owns the feedback lane.
     pub fn bannerShown(self: *const Host) bool {
@@ -7335,7 +7394,10 @@ pub const Host = struct {
             _ = sys.InvalidateRect(hwnd, null, 0);
             for (self.banner_buttons, self.banner_button_uia_providers) |button, provider| {
                 if (button) |value| _ = sys.InvalidateRect(value, null, 0);
-                // Their names carry the banner's text.
+                // Their names carry the banner's text, which a kept message
+                // must not give away before it is painted
+                // (`announceKeptBanner` raises them then).
+                if (self.banner_kept_from_prompt) continue;
                 if (provider) |value| value.raiseNameChanged();
             }
         }
@@ -7442,7 +7504,24 @@ pub const Host = struct {
     pub fn bannerPainted(self: *Host) void {
         if (self.banner_painted) return;
         self.banner_painted = true;
+        if (self.banner_kept_from_prompt) self.announceKeptBanner();
         self.syncBannerExpiry();
+    }
+
+    /// A message kept from a program's prompt (`banner_kept_from_prompt`)
+    /// is on screen at last: announce it, and it is an ordinary message from
+    /// now on. The kept state alone decides this, so the update notice's
+    /// bookkeeping (`banner_announce_pending`) cannot cancel it, and a mode
+    /// indicator does not hold it back: the message is drawn over it.
+    fn announceKeptBanner(self: *Host) void {
+        self.banner_kept_from_prompt = false;
+        if (builtin.is_test) self.test_kept_banner_announcements += 1;
+        if (self.banner_uia_provider) |provider| provider.raiseLiveRegionChanged();
+        // The buttons' names carry the message, which changed while it was
+        // held (`placeBanner`).
+        for (self.banner_button_uia_providers) |provider| {
+            if (provider) |value| value.raiseNameChanged();
+        }
     }
 
     fn stopBannerExpiry(self: *Host) void {
@@ -8027,6 +8106,11 @@ pub const Host = struct {
             extern "user32" fn SetThreadDesktop(desktop: *anyopaque) callconv(.winapi) BOOL;
             extern "user32" fn CloseDesktop(desktop: *anyopaque) callconv(.winapi) BOOL;
             fn run(desktop: *anyopaque, result: *anyerror!void) void {
+                // This desktop's UI thread from its first statement (test 9 wants an
+                // entry's role scope first): the body's windows are made and
+                // dispatched here, as the app's are on its main thread.
+                const role_scope = thread_role.enter(.ui);
+                defer role_scope.exit();
                 if (SetThreadDesktop(desktop) == 0) {
                     result.* = lastError();
                     return;
@@ -8052,6 +8136,27 @@ pub const Host = struct {
         const thread = try std.Thread.spawn(.{}, Desktop.run, .{ desktop, &result });
         thread.join();
         return result;
+    }
+
+    test "thread_role: runOnPrivateDesktop runs its body as the UI thread" {
+        if (builtin.os.tag != .windows) return error.SkipZigTest;
+        try runOnPrivateDesktop(struct {
+            fn body() !void {
+                const expected: thread_role.Role = if (thread_role.layer == .on) .ui else .none;
+                try std.testing.expectEqual(std.meta.activeTag(expected), std.meta.activeTag(thread_role.current()));
+            }
+        }.body);
+    }
+
+    test "thread_role: a window made on runOnPrivateDesktop's thread finds .ui in its window procedure (acceptance test 5)" {
+        if (builtin.os.tag != .windows) return error.SkipZigTest;
+        try runOnPrivateDesktop(@import("test_support.zig").RoleProbeWindow.expectUi);
+    }
+
+    test "thread_role: a window made on runOnHiddenDesktop's thread finds .ui in its window procedure (acceptance test 5)" {
+        if (builtin.os.tag != .windows) return error.SkipZigTest;
+        // test_support.zig's runner, through the one Fixtures instance.
+        try win32.runOnHiddenDesktop(@import("test_support.zig").RoleProbeWindow.expectUi);
     }
 
     test "an info banner counts down only while it is unread; errors stay" {
@@ -8714,7 +8819,8 @@ pub const Host = struct {
             &self.app.resolved_theme,
             title,
             self.banner_kind,
-            self.banner_text != null,
+            // A kept message is in no overlay's line, so it colours none.
+            self.overlayBannerText() != null,
         );
     }
 
@@ -10606,7 +10712,7 @@ pub const Host = struct {
 
         self.hideOverlay();
         try self.layout();
-        try self.setBanner(.none, null);
+        try self.clearOverlayBanner();
         return true;
     }
 
@@ -10851,7 +10957,7 @@ pub const Host = struct {
     /// `command-palette-hint`.
     fn overlayBandHeightWith(self: *const Host, palette_hint: bool) i32 {
         if (self.overlay_mode == .none) return 0;
-        const feedback_row = overlay_view.feedbackRow(self.overlay_mode, palette_hint, self.banner_text != null);
+        const feedback_row = overlay_view.feedbackRow(self.overlay_mode, palette_hint, self.overlayBannerText() != null);
         return self.scaled(if (feedback_row) host_overlay_height else host_overlay_query_height);
     }
 
@@ -14124,6 +14230,7 @@ test "win32 with command-palette-hint = false, a message up when the palette ope
             threadlocal var count: usize = 0;
             threadlocal var previous: WNDPROC = undefined;
             fn proc(h: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+                thread_role.assertWindowProc();
                 if (msg == c.WM_PAINT) count += 1;
                 return sys.CallWindowProcW(previous, h, msg, wp, lp);
             }
@@ -14170,6 +14277,158 @@ test "win32 with command-palette-hint = false, a message up when the palette ope
             host.hideOverlay();
         }
     }.body);
+}
+
+/// The heavy session the palette catalog's capacities are sized for (the
+/// 2026-11-20 PALETTE-CAPACITY entry in chrome-overlays.md): one window of
+/// 64 tabs of two panes each, a profile list at discovery's SSH bound and 32
+/// more, every Settings row, a full recent-action list and the default
+/// commands. Every row but the themes' comes first or is reserved before them
+/// (`rebuildPaletteList`); themes get what is left, and a full saved-layouts
+/// folder still fits after them.
+const PaletteCapacityTest = struct {
+    const tabs: usize = 64;
+    const panes_per_tab: usize = 2;
+    /// `windows_ssh_hosts.max_hosts`, the most SSH hosts discovery lists, and
+    /// 32 for the local shells, WSL distros, Visual Studio shells and user
+    /// profiles.
+    const profiles: usize = @import("../../config/windows_ssh_hosts.zig").max_hosts + 32;
+    const layouts = @import("../win32_layouts.zig").max_palette_entries;
+    const Kind = win32_palette.catalog.Kind;
+
+    /// A run whose `themes` installed themes must all reach the catalog.
+    fn listsEvery(comptime themes: usize) fn () anyerror!void {
+        return struct {
+            fn body() anyerror!void {
+                return run(themes);
+            }
+        }.body;
+    }
+
+    fn run(comptime theme_count: usize) !void {
+        var fixture: win32.WindowStartTestApp = .{};
+        try fixture.init();
+        defer fixture.deinit();
+        const app = &fixture.app;
+        try app.createWindow(default_title);
+        var pane = fixture.newest();
+        const host = pane.host.?;
+        while (true) {
+            const found = Host.findTabForSurface(pane).?;
+            const split = try app.createWindowSurface(&app.config, default_title, .{
+                .host_id = host.id,
+                .tab_id = found.tab.id,
+                .clone_state_from = pane,
+                .split_direction = .right,
+            });
+            app.activateSurface(split);
+            if (host.tabs.items.len == tabs) break;
+            pane = try app.createWindowSurface(&app.config, default_title, .{ .host_id = host.id });
+            app.activateSurface(pane);
+        }
+        // The stand-in core has no id; core init gives each pane its own,
+        // which keys its palette row.
+        var pane_id: u64 = 0x7000;
+        for (host.tabs.items) |*tab| {
+            var panes = tab.tree.iterator();
+            while (panes.next()) |entry| : (pane_id += 1) entry.view.core().id = pane_id;
+        }
+
+        // The window's profile list, as discovery leaves it (the host frees
+        // it), so the build asks no discovery.
+        var profile_list: [profiles]windows_shell.Profile = undefined;
+        var profile_keys: [profiles][16]u8 = undefined;
+        for (&profile_list, &profile_keys, 0..) |*profile, *key, index| {
+            profile.* = .{
+                .kind = .ssh,
+                .key = try std.fmt.bufPrint(key, "ssh:host-{d}", .{index}),
+                .label = "SSH host",
+                .command = .{ .direct = &.{} },
+            };
+        }
+        host.profiles = try windows_shell.cloneProfiles(app.core_app.alloc, &profile_list);
+        host.profiles_complete = true;
+
+        // A full recent-action list, of distinct commands.
+        const snap = host.paletteSnapshot();
+        defer app.palette_mru = @splat(null);
+        var recent: usize = 0;
+        for (snap.cvals) |cval| {
+            if (recent == app.palette_mru.len) break;
+            const action = std.mem.span(cval.action);
+            for (app.palette_mru[0..recent]) |slot| {
+                if (std.mem.eql(u8, slot.?, action)) break;
+            } else {
+                app.palette_mru[recent] = action;
+                recent += 1;
+            }
+        }
+        try std.testing.expectEqual(@as(usize, app.palette_mru.len), recent);
+
+        var theme_names: [theme_count][16]u8 = undefined;
+        var themes: [theme_count]themepkg.Entry = undefined;
+        for (&themes, &theme_names, 0..) |*theme, *name, index| {
+            theme.* = .{ .location = .resources, .path = "", .name = try std.fmt.bufPrint(name, "Theme {d:0>4}", .{index}) };
+        }
+        palette_controller.test_installed_themes = &themes;
+        defer palette_controller.test_installed_themes = null;
+        host.rebuildPaletteList();
+
+        const catalog = &host.palette_catalog.?;
+        var kinds = std.EnumArray(Kind, usize).initFill(0);
+        var transfers: usize = 0;
+        for (catalog.items(), catalog.payload_storage[0..catalog.items().len]) |item, payload| {
+            kinds.getPtr(item.id.kind).* += 1;
+            if (payload == .action and payload.action.tab_transfer != null) transfers += 1;
+        }
+        // No installed theme is left out.
+        try std.testing.expectEqual(theme_count, kinds.get(.theme));
+        // The session is as heavy as it says: every other tab can move into
+        // the front tab's pane four ways.
+        try std.testing.expectEqual(tabs, kinds.get(.tab));
+        try std.testing.expectEqual(tabs * panes_per_tab, kinds.get(.pane));
+        try std.testing.expectEqual((tabs - 1) * 4, transfers);
+        try std.testing.expectEqual(snap.commands.len + transfers, kinds.get(.action));
+        try std.testing.expectEqual(profiles, kinds.get(.profile));
+        try std.testing.expectEqual(std.enums.values(win32_settings.SettingField).len, kinds.get(.setting));
+        try std.testing.expectEqual(@as(usize, win32_palette.catalog.reviewed_help.len), kinds.get(.help));
+        try std.testing.expectEqual(@as(usize, app.palette_mru.len), kinds.get(.recent_command));
+        // A test has no layouts folder; a full one still fits after the
+        // themes, in items and in labels (each tab, pane and theme holds one).
+        try std.testing.expectEqual(@as(usize, 0), kinds.get(.layout));
+        try std.testing.expectEqual(tabs + tabs * panes_per_tab + theme_count, host.palette_catalog_label_count);
+        try std.testing.expect(catalog.capacity() - catalog.items().len >= layouts);
+        try std.testing.expect(host.palette_catalog_labels.len - host.palette_catalog_label_count >= layouts);
+    }
+};
+
+test "win32 the palette lists all 590 themes of the bundled pin in a window of 64 split tabs with every profile, Settings row and recent action" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    try win32.runOnHiddenDesktop(PaletteCapacityTest.listsEvery(590));
+}
+
+test "win32 the palette lists all 819 themes of upstream v1.4.0's pin in a window of 64 split tabs with every profile, Settings row and recent action" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    try win32.runOnHiddenDesktop(PaletteCapacityTest.listsEvery(819));
+}
+
+test "win32 the palette catalog's inline storage is what its capacities add to the Host, and the Host stays under 1 MiB" {
+    // Each catalog slot (an item and its payload) and each label is held
+    // inline in the Host, which production allocates (`App.createHost`) and
+    // tests keep on their stacks, a few at a time (16 MiB reserved).
+    // The Host was 272,736 bytes at 768 and 768, and is 594,272 now.
+    const slot_bytes = @sizeOf(PaletteItem) + @sizeOf(PalettePayload);
+    const catalog_bytes = @sizeOf(@FieldType(Host, "palette_catalog_items")) +
+        @sizeOf(@FieldType(Host, "palette_catalog_payloads")) +
+        @sizeOf(@FieldType(Host, "palette_catalog_labels"));
+    try std.testing.expectEqual(
+        palette_catalog_capacity * slot_bytes + palette_catalog_label_capacity * palette_catalog_label_bytes,
+        catalog_bytes,
+    );
+    // 2048 slots of 200 bytes and 1280 labels of 128: 560 KiB, from 246 KiB
+    // at 768 and 768.
+    try std.testing.expectEqual(@as(usize, 573_440), catalog_bytes);
+    try std.testing.expect(@sizeOf(Host) <= 1024 * 1024);
 }
 
 test "win32 the tab overview's toggle ends what is open first: a palette's theme preview and catalog, a confirm prompt's pending operation" {
