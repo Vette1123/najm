@@ -34,3 +34,4 @@ One file per finished unit of work. Read the ones touching an area before starti
 | 2026-10-27 | [Najm fork and first perf pass](2026-10-27-najm-fork-and-first-perf-pass.md) | Cap uploads over the owner's 2 Mbps link; measure before fixing (the pipe theory died on its first profile) |
 | 2026-12-06 | [Ghostty page depth](2026-12-06-ghostty-page-depth.md) | `docs/` is upstream Noctty (WinGet, ARM64); Najm facts come from README.md |
 | 2026-12-08 | [Noctty 1.4 sync, click actions in Settings](2026-12-08-noctty-1-4-sync-and-click-settings.md) | Najm code moved into an upstream locked block is checked for locks of its own |
+| 2026-12-08 | [Site font: Geist to IBM Plex Sans](2026-12-08-site-font-ibm-plex.md) | Judge a `web/` render served over HTTP; a `file://` load drops the root-relative CSS |

@@ -205,6 +205,21 @@ test("the social card stays under 150 KB", () => {
   assert.ok(size < 150_000, `najm-social.png is ${size} bytes`);
 });
 
+// The body face moved off Geist (on every overused-font list) to IBM Plex Sans.
+test("every page preloads a font the build ships, and every @font-face file exists", () => {
+  for (const { page, html } of built) {
+    const href = attr(html, /rel="preload" as="font"[^>]*href="([^"]+)"/);
+    assert.ok(href, `/${page.slug} preloads no font`);
+    const file = href.slice(BASE_PATH.length).replace(/^\//, "");
+    assert.ok(existsSync(join(out, file)), `/${page.slug} preloads missing ${file}`);
+  }
+  const css = read("styles.css");
+  for (const [, src] of css.matchAll(/url\("(assets\/fonts\/[^"]+)"\)/g)) {
+    assert.ok(existsSync(join(out, src)), `styles.css loads missing ${src}`);
+  }
+  assert.doesNotMatch(css, /Geist/);
+});
+
 test("Pages and IndexNow files exist", () => {
   assert.equal(read(`${INDEXNOW_KEY}.txt`), INDEXNOW_KEY);
   assert.ok(existsSync(join(out, ".nojekyll")));

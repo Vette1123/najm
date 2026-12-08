@@ -297,7 +297,7 @@ function shell(page, body, { indexable = true } = {}) {
   <link rel="icon" href="${BASE_PATH}/assets/najm-mark.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="${BASE_PATH}/apple-touch-icon.png" />
   <link rel="manifest" href="${BASE_PATH}/manifest.webmanifest" />
-  <link rel="preload" as="font" type="font/woff2" href="${BASE_PATH}/assets/fonts/geist.woff2" crossorigin />
+  <link rel="preload" as="font" type="font/woff2" href="${BASE_PATH}/assets/fonts/ibm-plex-sans.woff2" crossorigin />
   ${preload}
   <link rel="stylesheet" href="${BASE_PATH}/styles.css" />
   <script src="${BASE_PATH}/copy.js" defer></script>
