@@ -1,0 +1,80 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/404.html"
+        ],
+        "createdAt": "2026-12-08T05:33:37.508Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/ar/index.html"
+        ],
+        "createdAt": "2026-12-08T05:33:37.672Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/download/index.html"
+        ],
+        "createdAt": "2026-12-08T05:33:37.779Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/paste-images-claude-code-windows/index.html"
+        ],
+        "createdAt": "2026-12-08T05:33:37.902Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/arabic-terminal-windows/index.html"
+        ],
+        "createdAt": "2026-12-08T05:33:38.022Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/windows-terminal-alternative/index.html"
+        ],
+        "createdAt": "2026-12-08T05:33:38.137Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/ghostty-for-windows/index.html"
+        ],
+        "createdAt": "2026-12-08T05:33:38.242Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/_site/index.html"
+        ],
+        "createdAt": "2026-12-08T05:33:38.345Z",
+        "reason": "Claude triage: .close band text sits in .frame (width min(100% - 2.5rem, 72rem)), a 20px inline inset via margin plus 56px+ block padding; detector reads only padding"
+      }
+    ]
+  }
+}
