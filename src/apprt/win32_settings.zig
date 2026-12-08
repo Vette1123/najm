@@ -774,6 +774,8 @@ const field_adapters = .{
     .chk_desktop_notifications = checkboxAdapter(.desktop_notifications),
     .combo_confirm_close = comboAdapter(.confirm_close),
     .combo_copy_on_select = comboAdapter(.copy_on_select),
+    .combo_right_click = comboAdapter(.right_click_action),
+    .combo_middle_click = comboAdapter(.middle_click_action),
     .combo_link_url = comboAdapter(.link_url),
     .combo_link_previews = comboAdapter(.link_previews),
     .combo_window_theme = comboAdapter(.window_theme),
@@ -844,6 +846,7 @@ pub const editable_keys = .{
     Config.Key.@"window-padding-balance", Config.Key.@"auto-update",       Config.Key.@"auto-update-channel",
     Config.Key.@"font-family",            Config.Key.theme,                Config.Key.command,
     Config.Key.@"default-profile",        Config.Key.@"window-accent",     Config.Key.@"text-color",
+    Config.Key.@"right-click-action",     Config.Key.@"middle-click-action",
 };
 
 /// A control that goes with a number field and writes the field as typing
@@ -1264,6 +1267,12 @@ const comboIndexFromConfirmClose = field_model.Combo(.confirm_close).toIndex;
 const copy_on_select_labels = field_model.Combo(.copy_on_select).labels;
 const copyOnSelectFromComboIndex = field_model.Combo(.copy_on_select).fromIndex;
 const comboIndexFromCopyOnSelect = field_model.Combo(.copy_on_select).toIndex;
+const right_click_labels = field_model.Combo(.right_click_action).labels;
+const rightClickFromComboIndex = field_model.Combo(.right_click_action).fromIndex;
+const comboIndexFromRightClick = field_model.Combo(.right_click_action).toIndex;
+const middle_click_labels = field_model.Combo(.middle_click_action).labels;
+const middleClickFromComboIndex = field_model.Combo(.middle_click_action).fromIndex;
+const comboIndexFromMiddleClick = field_model.Combo(.middle_click_action).toIndex;
 const clipboard_access_labels = field_model.Combo(.clipboard_read).labels;
 const clipboardAccessFromComboIndex = field_model.Combo(.clipboard_read).fromIndex;
 const comboIndexFromClipboardAccess = field_model.Combo(.clipboard_read).toIndex;
@@ -17391,7 +17400,7 @@ test "settings display-only text row needs no persistence adapter" {
             try std.testing.expectEqual(@as(LONG_PTR, 499), sys.GetWindowLongPtrW(control, -12));
             try std.testing.expect(sys.GetWindowLongPtrW(control, GWL_STYLE) & WS_TABSTOP == 0);
             try std.testing.expect(sys.IsWindowEnabled(fixture.settings.btn_save.?) == 0);
-            try std.testing.expectEqual(@as(usize, 27), editable_keys.len);
+            try std.testing.expectEqual(@as(usize, 29), editable_keys.len);
         }
     }.body);
 }
@@ -18369,6 +18378,8 @@ fn expectComboMapping(
 test "settings dropdown text changes while the index and the saved token stay put" {
     try expectComboMapping(&confirm_close_labels, confirmCloseFromComboIndex, comboIndexFromConfirmClose, &.{ "false", "true", "always" });
     try expectComboMapping(&copy_on_select_labels, copyOnSelectFromComboIndex, comboIndexFromCopyOnSelect, &.{ "false", "true", "clipboard" });
+    try expectComboMapping(&right_click_labels, rightClickFromComboIndex, comboIndexFromRightClick, &.{ "context-menu", "copy-or-paste", "paste", "copy", "ignore" });
+    try expectComboMapping(&middle_click_labels, middleClickFromComboIndex, comboIndexFromMiddleClick, &.{ "primary-paste", "ignore" });
     try expectComboMapping(&clipboard_access_labels, clipboardAccessFromComboIndex, comboIndexFromClipboardAccess, &.{ "ask", "allow", "deny" });
     try expectComboMapping(&link_previews_labels, linkPreviewsFromComboIndex, comboIndexFromLinkPreviews, &.{ "true", "osc8", "false" });
     try expectComboMapping(&window_theme_labels, windowThemeFromComboIndex, comboIndexFromWindowTheme, &.{ "auto", "system", "light", "dark", "ghostty" });
@@ -18416,6 +18427,8 @@ test "settings dropdowns list the text of their labels in order" {
             const cases = [_]Case{
                 .{ .combo = settings.fields.combo_confirm_close, .labels = &confirm_close_labels },
                 .{ .combo = settings.fields.combo_copy_on_select, .labels = &copy_on_select_labels },
+                .{ .combo = settings.fields.combo_right_click, .labels = &right_click_labels },
+                .{ .combo = settings.fields.combo_middle_click, .labels = &middle_click_labels },
                 .{ .combo = settings.fields.combo_clipboard_read, .labels = &clipboard_access_labels },
                 .{ .combo = settings.fields.combo_clipboard_write, .labels = &clipboard_access_labels },
                 .{ .combo = settings.fields.combo_link_url, .labels = &link_url_labels },

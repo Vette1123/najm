@@ -58,6 +58,8 @@ pub const SettingField = enum {
     app_notify_config,
     confirm_close,
     copy_on_select,
+    right_click_action,
+    middle_click_action,
     clipboard_read,
     clipboard_write,
     link_url,
@@ -250,6 +252,8 @@ pub const descriptors = [_]Descriptor{
     }, .label = "App notifications", .help = "Choose which Najm actions show a desktop notification.", .section = .privacy, .kind = .notifications, .apply = .live, .keywords = "settings preferences configuration app-notifications clipboard-copy config-reload toast" },
     .{ .key = .@"confirm-close-surface", .native = .{ .binding = "combo_confirm_close", .id = 403, .order = 1, .form_label = "Close confirmation", .accessible_name = "Close confirmation" }, .field = .confirm_close, .label = "Close confirmation", .help = "Choose when closing a terminal asks for confirmation. Prompt detection requires shell integration.", .section = .terminal, .kind = .choice, .apply = .live, .keywords = "settings preferences configuration confirm-close-surface quit exit running" },
     .{ .key = .@"copy-on-select", .native = .{ .binding = "combo_copy_on_select", .id = 404, .order = 2, .form_label = "Copy on select", .accessible_name = "Copy on select" }, .field = .copy_on_select, .label = "Copy on select", .help = "Choose whether selecting terminal text copies it to the clipboard.", .section = .terminal, .kind = .choice, .apply = .live, .keywords = "settings preferences configuration copy-on-select selection clipboard" },
+    .{ .key = .@"right-click-action", .native = .{ .binding = "combo_right_click", .id = 430, .order = 4, .form_label = "Right click", .accessible_name = "Right click" }, .field = .right_click_action, .label = "Right click", .help = "Choose what a right click in the terminal does: the menu, or copy and paste as in the Windows console.", .section = .terminal, .kind = .choice, .apply = .live, .keywords = "settings preferences configuration right-click-action mouse context menu copy paste conhost" },
+    .{ .key = .@"middle-click-action", .native = .{ .binding = "combo_middle_click", .id = 431, .order = 5, .form_label = "Middle click", .accessible_name = "Middle click" }, .field = .middle_click_action, .label = "Middle click", .help = "Choose whether a middle click in the terminal pastes copied text.", .section = .terminal, .kind = .choice, .apply = .live, .keywords = "settings preferences configuration middle-click-action mouse wheel button paste" },
     .{ .key = .@"clipboard-read", .native = .{ .binding = "combo_clipboard_read", .id = 422, .order = 0, .form_label = "OSC 52 clipboard read requests", .accessible_name = "OSC 52 clipboard read requests" }, .field = .clipboard_read, .label = "Clipboard read requests (OSC 52)", .help = "Control clipboard read requests from terminal programs using OSC 52.", .section = .privacy, .kind = .choice, .apply = .live, .keywords = "settings preferences configuration clipboard-read osc 52 paste" },
     .{ .key = .@"clipboard-write", .native = .{ .binding = "combo_clipboard_write", .id = 423, .order = 1, .form_label = "OSC 52 clipboard write requests", .accessible_name = "OSC 52 clipboard write requests" }, .field = .clipboard_write, .label = "Clipboard write requests (OSC 52)", .help = "Control clipboard write requests from terminal programs using OSC 52.", .section = .privacy, .kind = .choice, .apply = .live, .keywords = "settings preferences configuration clipboard-write osc 52 copy" },
     .{ .key = .@"link-url", .native = .{ .binding = "combo_link_url", .id = 424, .order = 2, .form_label = "Clickable URL opening", .accessible_name = "Clickable URL opening" }, .field = .link_url, .label = "Clickable URL opening", .help = "Enable opening URLs detected in terminal output.", .section = .privacy, .kind = .choice, .apply = .live, .keywords = "settings preferences configuration link-url url hyperlink" },
@@ -452,6 +456,17 @@ pub fn Combo(comptime field: SettingField) type {
             .{ .value = .false, .label = "Off" },
             .{ .value = .true, .label = "On" },
             .{ .value = .clipboard, .label = "On (same as On on Windows)" },
+        },
+        .right_click_action => &.{
+            .{ .value = .@"context-menu", .label = "Show the menu (default)" },
+            .{ .value = .@"copy-or-paste", .label = "Copy the selection, else paste" },
+            .{ .value = .paste, .label = "Paste" },
+            .{ .value = .copy, .label = "Copy the selection" },
+            .{ .value = .ignore, .label = "Do nothing" },
+        },
+        .middle_click_action => &.{
+            .{ .value = .@"primary-paste", .label = "Paste (default)" },
+            .{ .value = .ignore, .label = "Do nothing" },
         },
         .clipboard_read, .clipboard_write => &.{
             .{ .value = .ask, .label = "Ask each time" },
@@ -705,6 +720,8 @@ pub const round_trip_config =
     \\app-notifications = no-clipboard-copy,no-config-reload
     \\confirm-close-surface = always
     \\copy-on-select = clipboard
+    \\right-click-action = copy-or-paste
+    \\middle-click-action = ignore
     \\clipboard-read = deny
     \\clipboard-write = deny
     \\link-url = false
