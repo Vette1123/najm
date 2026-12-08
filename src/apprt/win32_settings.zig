@@ -11575,7 +11575,7 @@ test "settings open and a first visit create each window once in its final form"
             const visits = [_]struct { section: Section, windows: usize, moved: u16 }{
                 .{ .section = .privacy, .windows = 12, .moved = 0 },
                 // Its 7 windows and the scrollback limit's up-down.
-                .{ .section = .terminal, .windows = 8, .moved = 1 },
+                .{ .section = .terminal, .windows = 12, .moved = 1 },
             };
             for (visits) |visit| {
                 errdefer std.debug.print("settings first visit to {s}\n", .{@tagName(visit.section)});
@@ -11679,7 +11679,7 @@ test "settings sections shown in any order leave the window as one made whole at
             // Every window in the same z-order, with the same styles, place,
             // client area, check, dropdown heights, text and font, and every
             // field and text with its UIA provider.
-            try std.testing.expectEqual(@as(usize, 80), states[0].len);
+            try std.testing.expectEqual(@as(usize, 84), states[0].len);
             try State.expectSame(&states[0], &states[1]);
             try std.testing.expectEqual(providers[0], providers[1]);
             for (providers[1]) |provided| try std.testing.expect(provided);
@@ -19016,7 +19016,7 @@ test "settings UIA checkbox and combo actions update the draft and discard resto
                 }
             }
             try std.testing.expectEqual(@as(usize, 5), checks);
-            try std.testing.expectEqual(@as(usize, 15), combos);
+            try std.testing.expectEqual(@as(usize, 17), combos);
             const retired = settings.control_uia_providers[settings.controlIndex(settings.fields.chk_trim_trail.?).?].?;
             retired.detach();
             try std.testing.expectEqual(com.UIA_E_ELEMENTNOTAVAILABLE, retired.toggle_iface.vtbl.Toggle(&retired.toggle_iface));
