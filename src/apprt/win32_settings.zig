@@ -1548,6 +1548,9 @@ const settings_header_control_count = settings_action_controls.len;
 const settings_clipped_control_count = settings_control_count - settings_header_control_count;
 
 comptime {
+    // Pairwise over every control: past ~60 controls it needs more than the
+    // default 1000 branches.
+    @setEvalBranchQuota(10000);
     for (settings_control_specs, 0..) |spec, i| {
         if (spec.id <= 1) @compileError("Settings control ID is reserved for static/default dialog controls");
         for (settings_control_specs[0..i]) |other| {
