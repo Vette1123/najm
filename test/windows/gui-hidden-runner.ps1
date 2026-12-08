@@ -9,6 +9,7 @@ job gained a noctty process the launcher did not start, that left a reparse poin
 .DESCRIPTION
   pwsh -NoProfile -File test/windows/gui-hidden-runner.ps1 -MeasureRepo <repo> -Work <new directory>
        -Out <new or empty directory> [-Build] [-Leaves <id>,...] [-KeepFailedCopies]
+       [-RoleControl NoKey|NoLaunch]
 
 A job that failed without a complete result (a failed helper self-test, or a runner that died or did not parse) gets
 an `error` result from test/windows/gui-hidden-publish-error.ps1, a script of its own that loads nothing of this one;
@@ -50,7 +51,11 @@ and identity) and keep the argument rule on its command line, and be accounted f
 and creation time recorded before it ran), a noctty.com started by a shell inside the terminal (the shell the exact
 child of an accounted noctty.exe; shell-command's PATH lookup), or a noctty.exe an accounted noctty.com forwarded.
 A leaf passes only with every joiner read (the job's TotalProcesses against the processes read, each with its image),
-every cmd read and passing, at least the plan's expectedShells of them, and every noctty accounted for. The k-th cmd
+every cmd read and passing, at least the plan's expectedShells of them, and every noctty accounted for. A joiner, or
+a noctty's command line, that could not be read because the process had already exited (its PID held no process when
+it was opened, or already named a process outside the job, or the read failed the way an exited process's read fails
+and its handle signalled within 100 ms with its exit time) is counted apart (`...Exited` in the receipt) and does not
+fail the leaf, unless the runner's own end of the job killed it; one still running fails it. The k-th cmd
 read creates `shell-read-<k>.flag` in the leaf's run directory, the barrier a one-shot `/c` stimulus waits on. While
 the leaf runs, and once more before its job is ended, no window of its job may sit on Default (polled every 500 ms: a
 window that opens and closes between two samples is not seen). Afterwards the leaf's receipt must be complete and say
@@ -83,7 +88,8 @@ param(
     [string] $Out,
     [switch] $Build,
     [string[]] $Leaves = @(),
-    [switch] $KeepFailedCopies
+    [switch] $KeepFailedCopies,
+    [ValidateSet('NoKey', 'NoLaunch')] [string] $RoleControl
 )
 $ErrorActionPreference = 'Stop'
 
@@ -106,7 +112,7 @@ $script:GuiHiddenNativeLayout = 'FileInfo=52 attributes@0 createdLow@4 createdHi
     'BasicLimits=64 processTime@0 jobTime@8 flags@16 minWorking@24 maxWorking@32 activeProcesses@40 affinity@48 priority@56 scheduling@60; ' +
     'IoCounters=48 readOps@0 writeOps@8 otherOps@16 readBytes@24 writeBytes@32 otherBytes@40; ' +
     'JobLimits=144 basic@0 io@64 processMemory@112 jobMemory@120 peakProcessMemory@128 peakJobMemory@136; JobPort=16 key@0 port@8; ' +
-    'ProcessBasic=48 exitStatus@0 peb@8 affinity@16 basePriority@24 pid@32 parentPid@40'
+    'ProcessBasic=48 exitStatus@0 peb@8 affinity@16 basePriority@24 pid@32 parentPid@40; UnicodeString=16 length@0 maximumLength@2 buffer@8'
 
 if (-not ('GuiHiddenRunnerNative' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -138,6 +144,8 @@ public static class GuiHiddenRunnerNative {
     }
     [StructLayout(LayoutKind.Sequential)] struct JobPort { public IntPtr key, port; }
     [StructLayout(LayoutKind.Sequential)] struct ProcessBasic { public IntPtr exitStatus, peb, affinity, basePriority, pid, parentPid; }
+    // UNICODE_STRING (winternl.h): Length and MaximumLength in bytes, then the buffer pointer at its natural alignment.
+    [StructLayout(LayoutKind.Sequential)] struct UnicodeString { public ushort length, maximumLength; public IntPtr buffer; }
     public delegate bool EnumWindow(IntPtr window, IntPtr parameter);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -202,7 +210,8 @@ public static class GuiHiddenRunnerNative {
             LayoutOf(typeof(IoCounters), "readOps", "writeOps", "otherOps", "readBytes", "writeBytes", "otherBytes"),
             LayoutOf(typeof(JobLimits), "basic", "io", "processMemory", "jobMemory", "peakProcessMemory", "peakJobMemory"),
             LayoutOf(typeof(JobPort), "key", "port"),
-            LayoutOf(typeof(ProcessBasic), "exitStatus", "peb", "affinity", "basePriority", "pid", "parentPid") });
+            LayoutOf(typeof(ProcessBasic), "exitStatus", "peb", "affinity", "basePriority", "pid", "parentPid"),
+            LayoutOf(typeof(UnicodeString), "length", "maximumLength", "buffer") });
     }
 
     // A path's canonical spelling, read through an opened handle (GetFinalPathNameByHandleW, VOLUME_NAME_DOS): an 8.3
@@ -273,6 +282,13 @@ public static class GuiHiddenRunnerNative {
             throw new Exception("SetInformationJobObject failed: " + error);
         }
         return job;
+    }
+
+    // StopRunJob, first telling `watch` the moment the runner ends the job (JobWatch.NoteStop), so a joiner the runner
+    // itself killed is never counted as one that had exited before its read (#752's Opus seat).
+    public static int StopRunJob(IntPtr job, JobWatch watch) {
+        if (watch != null) watch.NoteStop();
+        return StopRunJob(job);
     }
 
     // Ends every process of the job and waits (at most 10 s) until none is active. Returns the job's TotalProcesses.
@@ -351,6 +367,17 @@ public static class GuiHiddenRunnerNative {
 
     public static uint ExitCode(IntPtr process) { uint code; return GetExitCodeProcess(process, out code) ? code : 0xFFFFFFFF; }
 
+    public static uint? WaitForRoleExit(Func<uint?> readExit, int timeoutMs) {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true) {
+            var code = readExit();
+            if (code.HasValue) return code;
+            long remaining = timeoutMs - clock.ElapsedMilliseconds;
+            if (remaining <= 0) return null;
+            Thread.Sleep((int)Math.Min(25, remaining));
+        }
+    }
+
     // Whether `commandLine` starts System32's cmd.exe with /D among its switches before /C, /R or /K (cmd reads
     // switches without regard to case, and runs /R as /C: `cmd /R /D x` reads `/D x` as its command and runs AutoRun;
     // Opus on #740). The text is tested here and never kept. A command line holding a control character is not read
@@ -381,41 +408,176 @@ public static class GuiHiddenRunnerNative {
         return 1;
     }
 
-    static string CommandLineOf(IntPtr process) {
+    static string CommandLineOf(IntPtr process) { int status; return CommandLineOf(process, out status); }
+
+    // The command line of `process`, or null. `status` is the NTSTATUS of the query that failed, -1 for a length or text
+    // the reader refuses, and 0 once read.
+    public static string CommandLineOf(IntPtr process, out int status) {
         int length;
-        NtQueryInformationProcess(process, 60, IntPtr.Zero, 0, out length); // ProcessCommandLineInformation
-        if (length <= 16 || length > (1 << 20)) return null;
+        status = NtQueryInformationProcess(process, 60, IntPtr.Zero, 0, out length); // ProcessCommandLineInformation
+        if (length <= 16 || length > (1 << 20)) { if (status == 0) status = -1; return null; }
         IntPtr buffer = Marshal.AllocHGlobal(length);
         try {
-            if (NtQueryInformationProcess(process, 60, buffer, length, out length) != 0) return null;
+            status = NtQueryInformationProcess(process, 60, buffer, length, out length);
+            if (status != 0) return null;
             int bytes = (ushort)Marshal.ReadInt16(buffer);
             IntPtr text = Marshal.ReadIntPtr(buffer, 8); // UNICODE_STRING x64: Length, MaximumLength, padding, Buffer
-            return bytes == 0 || text == IntPtr.Zero ? null : Marshal.PtrToStringUni(text, bytes / 2);
+            if (bytes == 0 || text == IntPtr.Zero) { status = -1; return null; }
+            return Marshal.PtrToStringUni(text, bytes / 2);
         } finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    static string ImagePathOf(IntPtr process) {
+    // The image path of `process`, or null with QueryFullProcessImageNameW's error in `error` (0 once read).
+    public static string ImagePathOf(IntPtr process, out int error) {
         var name = new StringBuilder(32768); uint size = (uint)name.Capacity;
-        return QueryFullProcessImageNameW(process, 0, name, ref size) ? name.ToString() : null;
+        if (QueryFullProcessImageNameW(process, 0, name, ref size)) { error = 0; return name.ToString(); }
+        error = Marshal.GetLastWin32Error();
+        return null;
+    }
+
+    // The image path of `process` as ProcessImageFileName (NtQueryInformationProcess class 27) gives it: an NT device
+    // path (\Device\HarddiskVolumeN\...), returned behind \\?\GLOBALROOT so that FinalPath and FileId open it and
+    // SameImage judges it as it does a Win32 path. Null with the NTSTATUS in `status` (-1 for a length or text the
+    // reader refuses; 0 once read). The reader's fallback when ImagePathOf fails (council no-seat N6): measured on
+    // Windows 11 build 26300 with System32 `cmd /D /C exit 7` children and a handle of the reader's rights, after the
+    // exit QueryFullProcessImageNameW failed with 31 for 20 of 20 and this read gave the image for 20 of 20; inside the
+    // exit, polled until the first QueryFullProcessImageNameW failure (5 in 99, 31 in 1), this read at once gave the
+    // image for 100 of 100. The buffer the call fills holds the UNICODE_STRING and then its text.
+    public static string NtImagePathOf(IntPtr process, out int status) {
+        int length, head = Marshal.SizeOf(typeof(UnicodeString));
+        status = NtQueryInformationProcess(process, 27, IntPtr.Zero, 0, out length);
+        if (length <= head || length > (1 << 20)) { if (status == 0) status = -1; return null; }
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try {
+            status = NtQueryInformationProcess(process, 27, buffer, length, out length);
+            if (status != 0) return null;
+            var name = (UnicodeString)Marshal.PtrToStructure(buffer, typeof(UnicodeString));
+            long at = name.buffer.ToInt64() - buffer.ToInt64();
+            if (name.length == 0 || (name.length & 1) != 0 || at < head || at + name.length > length) { status = -1; return null; }
+            string path = Marshal.PtrToStringUni(name.buffer, name.length / 2);
+            if (!path.StartsWith(@"\Device\", StringComparison.Ordinal) || path.IndexOf('\0') >= 0) { status = -1; return null; }
+            return @"\\?\GLOBALROOT" + path;
+        } finally { Marshal.FreeHGlobal(buffer); }
     }
 
     // One joiner. Only facts leave the reader: an image's leaf name and booleans. A noctty's split command line
-    // (`Argv`) stays in memory for the argument rule and is never written.
+    // (`Argv`) stays in memory for the argument rule and is never written. `ExitedBeforeRead`: the read that left the
+    // joiner unopened, unpinned, without its image or (a noctty) without its command line failed after the joiner
+    // had exited, by `GoneBeforeStop`, `Pinned` or `ExitedBy`; the verdict counts such a joiner apart.
     public sealed class JoinedProcess {
         public int Pid; public long Taken; public IntPtr Handle; public bool OpenFailed; public bool Unpinned;
-        public long Creation; public int Parent; public string Image;
+        public long Creation; public int Parent; public string Image; public uint? Exit;
         public bool IsCmd; public bool CmdRead; public bool CmdSystem; public bool CmdImageSystem; public bool CmdAutoRunOff; public int CmdOrdinal;
-        public bool IsNoctty; public bool InCopy; public string[] Argv;
+        public bool IsNoctty; public bool InCopy; public string[] Argv; public bool ExitedBeforeRead;
+    }
+
+    // Opens a joiner the way the reader does (QUERY_LIMITED | QUERY | VM_READ | SYNCHRONIZE). On a failure `gone` says
+    // whether no process holds the PID at all (ERROR_INVALID_PARAMETER, 87): the joiner had exited and its last handle
+    // was closed before the open. Measured on Windows 11 build 26300: an exited process with no handle left and a PID
+    // never used both fail with 87, a live process whose DACL withholds those rights with ERROR_ACCESS_DENIED (5),
+    // which is not `gone`. A reused PID would have opened, and `ReadOpened` unpins it.
+    public static IntPtr OpenJoiner(int pid, out bool gone) {
+        IntPtr handle = OpenProcess(0x1000 | 0x0400 | 0x0010 | 0x00100000, false, pid);
+        gone = handle == IntPtr.Zero && Marshal.GetLastWin32Error() == 87;
+        return handle;
+    }
+
+    // Whether a joiner whose open found no process (`gone`) had exited before its read: only when the open completed
+    // (`checkedAt`, sampled after it returned) before the runner ended the job (`stopAt`, JobWatch.NoteStop, read after
+    // that sample), since a joiner the runner killed is gone too. The message's dequeue time is not enough: the reader
+    // may pause between taking the message and opening the PID (CodeRabbit on #752).
+    public static bool GoneBeforeStop(bool gone, long checkedAt, long stopAt) { return gone && checkedAt < stopAt; }
+
+    // Whether the reader pins the process it opened as the joiner: its creation time and its job membership both
+    // read, in the job, and created no later than the joiner's message was taken (`taken`). `exited`: an unpinned one
+    // had exited before the open only when its membership was read as outside the job, which no joiner can leave (no
+    // breakaway), so the PID names another process; and only when that check completed (`checkedAt`) before the runner
+    // ended the job, not merely the message's dequeue (CodeRabbit on #752). A creation time later than the message is
+    // not proof of a reused PID, since a backward clock step gives one too (#752's Opus seat), so that row is unpinned
+    // and live.
+    public static bool Pinned(bool timed, bool asked, bool member, long creation, long taken, long checkedAt, long stopAt, out bool exited) {
+        bool pinned = timed && asked && member && creation <= taken;
+        exited = !pinned && asked && !member && checkedAt < stopAt;
+        return pinned;
+    }
+
+    // The failures a read gives while its process exits, or once it has, measured on Windows 11 build 26300 with
+    // `cmd /D /C exit 7` children whose handle was held, each polled with these reads until the first one failed (#752):
+    // the image read, QueryFullProcessImageNameW, failed with ERROR_ACCESS_DENIED (5) in 99 of 100 and ERROR_GEN_FAILURE
+    // (31) in 1, the one already signalled; the command-line read, ProcessCommandLineInformation, with
+    // STATUS_PROCESS_IS_TERMINATING in 86 of 100 and STATUS_PARTIAL_COPY in 14 (one run of 100; the 88 and 12 that
+    // GUI-HIDDEN-EXITED-READ-01 records are another run's). Every read before those failures
+    // succeeded: on a handle opened with these rights a live process does not fail them. Any other failure is a live one.
+    public static bool ImageReadEnded(int error) { return error == 31 || error == 5; }
+    public static bool CommandLineReadEnded(int status) { return status == unchecked((int)0xC000010A) || status == unchecked((int)0x8000000D); }
+    // How long ExitedBy waits for a terminating process's handle to signal.
+    public const uint ExitWaitMs = 100;
+    // The slices of that wait when the caller has work for between them (`WaitExit`'s `between`). A 5 ms wait lasts
+    // about one timer tick, some 16 ms at the default timer resolution, so the 100 ms wait has about six slices, not
+    // twenty (the #768 council's Opus seat measured 6 pump calls in 114 ms).
+    public const uint ExitWaitSliceMs = 5;
+
+    // Whether `handle` signals within ExitWaitMs. With `between`, the wait runs in slices of ExitWaitSliceMs and calls
+    // `between` after each one that timed out: the reader opens the joiners queued meanwhile there, so one that starts
+    // and exits during the wait is opened before its last handle closes, not read too late to open (council no-seat N1).
+    public static bool WaitExit(IntPtr handle, Action between) {
+        if (between == null) return WaitForSingleObject(handle, ExitWaitMs) == 0;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true) {
+            long left = ExitWaitMs - clock.ElapsedMilliseconds;
+            uint result = WaitForSingleObject(handle, left <= 0 ? 0u : (uint)Math.Min(left, (long)ExitWaitSliceMs));
+            if (result == 0) return true;
+            if (result != 0x102 || left <= 0) return false; // anything but WAIT_TIMEOUT, or the wait is over
+            between();
+        }
+    }
+
+    // Whether a read of the process behind `handle`, pinned at creation time `creation`, failed because the process
+    // was ending: all of
+    // (a) the failure is the termination kind (`terminating`: ImageReadEnded or CommandLineReadEnded);
+    // (b) the handle signals within ExitWaitMs, and its exit code reads;
+    // (c) GetProcessTimes on it gives the same creation time;
+    // (d) an exit time no later than `failedAt` (GetSystemTimePreciseAsFileTime, taken just after the failed read)
+    //     plus that wait, and before the runner ended the job (`stopAt`).
+    // A creation time alone proves no exit (PROBE-ALIVE-01). The wait is why (b) holds for a process caught inside its
+    // exit: #752's Opus seat measured that a 0 ms wait classed 99 of 100 failed image reads and 100 of 100 failed
+    // command-line reads of exiting `cmd /D /C exit 7` children live, some command-line reads failing up to 13.4 ms
+    // before the exit time; here 99 of 100 image and 100 of 100 command-line failures came before the handle signalled.
+    // (a) is what makes the failure an exit's, so when the time is sampled does not matter.
+    // `between` runs inside the wait (WaitExit).
+    public static bool ExitedBy(IntPtr handle, long creation, long failedAt, bool terminating, long stopAt) {
+        return ExitedBy(handle, creation, failedAt, terminating, stopAt, null);
+    }
+    public static bool ExitedBy(IntPtr handle, long creation, long failedAt, bool terminating, long stopAt, Action between) {
+        if (!terminating || handle == IntPtr.Zero || !WaitExit(handle, between)) return false;
+        uint code; long c, e, k, u;
+        if (!GetExitCodeProcess(handle, out code) || !GetProcessTimes(handle, out c, out e, out k, out u)) return false;
+        return c == creation && e != 0 && e <= failedAt + ExitWaitMs * 10000L && e < stopAt;
+    }
+
+    // ExitedBy against the runner's stop time as it stands after the wait: the runner may end the job while ExitedBy
+    // waits for the handle, so a stop time read before the wait could excuse a joiner the runner killed (Greptile and
+    // CodeRabbit on #752). The first call waits with no stop bound; the second, on a handle already signalled, returns
+    // at once and reads `stopAt` only then.
+    public static bool ExitedBeforeStop(IntPtr handle, long creation, long failedAt, bool terminating, Func<long> stopAt) {
+        return ExitedBeforeStop(handle, creation, failedAt, terminating, stopAt, null);
+    }
+    public static bool ExitedBeforeStop(IntPtr handle, long creation, long failedAt, bool terminating, Func<long> stopAt, Action between) {
+        return ExitedBy(handle, creation, failedAt, terminating, long.MaxValue, between) && ExitedBy(handle, creation, failedAt, terminating, stopAt());
     }
 
     // The job's completion-port reader (gui-hosted-probe.ps1's JobWatch, #738, PROBE-JOB-WATCH-OPEN-FIRST-01): every
     // waiting message's process is opened first and its handle held; one opened process is read only when no message
-    // waits; the reader runs above normal priority, and a fault ends the reading, never the process.
+    // waits, and a read that waits for its process's exit opens the messages that arrive meanwhile (OpenWaiting); the
+    // reader runs above normal priority, and a fault ends the reading, never the process.
     public sealed class JobWatch : IDisposable {
         readonly IntPtr port; readonly IntPtr job; readonly Thread reader; readonly string systemCmd; readonly string flagDirectory;
         readonly string systemCmdId, appPath, appId, cliPath, cliId;
-        volatile bool stopping; int cmdCount; int taken;
+        volatile bool stopping; int cmdCount; int taken; long stopAt = long.MaxValue;
         public volatile bool Faulted;
+        // When the runner ended the job (StopRunJob with this watch); long.MaxValue until then.
+        public long StopAt { get { return Volatile.Read(ref stopAt); } }
+        public void NoteStop() { long at; GetSystemTimePreciseAsFileTime(out at); Volatile.Write(ref stopAt, at); }
         // How many joiners the reader has taken from the port (each gets a row, opened or not).
         public int Taken { get { return Volatile.Read(ref taken); } }
         public bool Stopped;
@@ -440,40 +602,63 @@ public static class GuiHiddenRunnerNative {
         void Loop() { try { Run(); } catch (Exception) { Faulted = true; } }
         void Run() {
             while (!stopping || opened.Count > 0) {
-                uint message; UIntPtr key; IntPtr overlapped;
-                if (!stopping && GetQueuedCompletionStatus(port, out message, out key, out overlapped, opened.Count > 0 ? 0u : 50u)) {
-                    if (message != 6) continue; // JOB_OBJECT_MSG_NEW_PROCESS: overlapped carries the PID
-                    long at; GetSystemTimePreciseAsFileTime(out at);
-                    var row = new JoinedProcess { Pid = (int)overlapped.ToInt64(), Taken = at };
-                    Interlocked.Increment(ref taken);
-                    row.Handle = OpenProcess(0x1000 | 0x0400 | 0x0010 | 0x00100000, false, row.Pid); // QUERY_LIMITED | QUERY | VM_READ | SYNCHRONIZE
-                    if (row.Handle == IntPtr.Zero) row.OpenFailed = true;
-                    opened.Add(row);
-                    continue;
-                }
+                if (!stopping && TakeMessage(opened.Count > 0 ? 0u : 50u)) continue;
                 if (opened.Count == 0) continue;
                 var next = opened[0];
                 ReadOpened(next);
                 opened.RemoveAt(0); lock (joined) joined.Add(next);
             }
         }
+        // Takes one message from the port within `timeoutMs`, false when none came: a new process's PID is opened at
+        // once, its handle held, and queued for its read behind the others.
+        bool TakeMessage(uint timeoutMs) {
+            uint message; UIntPtr key; IntPtr overlapped;
+            if (!GetQueuedCompletionStatus(port, out message, out key, out overlapped, timeoutMs)) return false;
+            if (message != 6) return true; // JOB_OBJECT_MSG_NEW_PROCESS: overlapped carries the PID
+            long at; GetSystemTimePreciseAsFileTime(out at);
+            var row = new JoinedProcess { Pid = (int)overlapped.ToInt64(), Taken = at };
+            Interlocked.Increment(ref taken);
+            bool gone;
+            row.Handle = OpenJoiner(row.Pid, out gone);
+            long openedAt; GetSystemTimePreciseAsFileTime(out openedAt);
+            if (row.Handle == IntPtr.Zero) { row.OpenFailed = true; row.ExitedBeforeRead = GoneBeforeStop(gone, openedAt, StopAt); }
+            opened.Add(row);
+            return true;
+        }
+        // Every message waiting on the port, taken: ExitedBy's wait for one joiner's exit runs this between its slices,
+        // so the reader keeps opening queued PIDs while it polls an open handle (council no-seat N1).
+        void OpenWaiting() { while (!stopping && TakeMessage(0)) { } }
         void ReadOpened(JoinedProcess row) {
             IntPtr h = row.Handle;
             if (h == IntPtr.Zero) return;
             long c, e, k, u; bool member;
             bool timed = GetProcessTimes(h, out c, out e, out k, out u);
-            if (!IsProcessInJob(h, job, out member) || !member || !timed || c > row.Taken) {
+            bool asked = IsProcessInJob(h, job, out member);
+            long checkedAt; GetSystemTimePreciseAsFileTime(out checkedAt);
+            bool exitedFirst;
+            if (!Pinned(timed, asked, member, c, row.Taken, checkedAt, StopAt, out exitedFirst)) {
+                row.ExitedBeforeRead = exitedFirst;
                 row.Unpinned = true; CloseHandle(h); row.Handle = IntPtr.Zero; return;
             }
             row.Creation = c;
             ProcessBasic basic; int returned;
             if (NtQueryInformationProcess(h, 0, out basic, Marshal.SizeOf(typeof(ProcessBasic)), out returned) == 0) row.Parent = (int)basic.parentPid.ToInt64();
-            string imagePath = ImagePathOf(h);
+            long failedAt; int readError;
+            string imagePath = ImagePathOf(h, out readError);
+            if (imagePath == null) { GetSystemTimePreciseAsFileTime(out failedAt); row.ExitedBeforeRead = ExitedBeforeStop(h, c, failedAt, ImageReadEnded(readError), () => StopAt, OpenWaiting); }
+            // The image name outlives the exit where QueryFullProcessImageNameW does not (council no-seat N6): read it
+            // through class 27 on the same pinned handle, so the copy, accounting and argument rules apply to the
+            // joiner, as the shell rule does to a cmd. Only its command line may then go unread.
+            int imageStatus;
+            if (imagePath == null) imagePath = NtImagePathOf(h, out imageStatus);
             row.Image = imagePath == null ? null : Path.GetFileName(imagePath);
             if (row.Image != null && (string.Equals(row.Image, "noctty.exe", StringComparison.OrdinalIgnoreCase) || string.Equals(row.Image, "noctty.com", StringComparison.OrdinalIgnoreCase))) {
                 row.IsNoctty = true;
                 row.InCopy = string.Equals(row.Image, "noctty.exe", StringComparison.OrdinalIgnoreCase) ? SameImage(imagePath, appPath, appId) : SameImage(imagePath, cliPath, cliId);
-                row.Argv = SplitCommandLine(CommandLineOf(h));
+                string commandLine = CommandLineOf(h, out readError);
+                if (commandLine == null) { GetSystemTimePreciseAsFileTime(out failedAt); row.ExitedBeforeRead = ExitedBeforeStop(h, c, failedAt, CommandLineReadEnded(readError), () => StopAt, OpenWaiting); }
+                row.Argv = SplitCommandLine(commandLine);
+                commandLine = null;
             }
             if (row.Image != null && string.Equals(row.Image, "cmd.exe", StringComparison.OrdinalIgnoreCase)) {
                 row.IsCmd = true;
@@ -492,9 +677,26 @@ public static class GuiHiddenRunnerNative {
             }
         }
         public JoinedProcess[] Snapshot() { lock (joined) return joined.ToArray(); }
-        public void Dispose() {
+        public void Dispose() { Finish(0, 0, 0); }
+        public void Finish(int rolePid, long roleCreation, int leafPid) {
             stopping = true; Stopped = reader.Join(5000);
-            lock (joined) foreach (var r in joined) if (r.Handle != IntPtr.Zero) { CloseHandle(r.Handle); r.Handle = IntPtr.Zero; }
+            lock (joined) {
+                if (Stopped && rolePid != 0) {
+                    var apps = joined.FindAll(r => r.Pid == rolePid && r.Creation == roleCreation && r.Parent == leafPid &&
+                        r.InCopy && string.Equals(r.Image, "noctty.exe", StringComparison.OrdinalIgnoreCase));
+                    if (apps.Count == 1 && apps[0].Handle != IntPtr.Zero) {
+                        // Job accounting cannot substitute for a full exit code from this exact, signalled handle.
+                        IntPtr handle = apps[0].Handle;
+                        apps[0].Exit = WaitForRoleExit(() => {
+                            uint code;
+                            return WaitForSingleObject(handle, 0) == 0 && GetExitCodeProcess(handle, out code) ? (uint?)code : null;
+                        }, 3000);
+                    }
+                }
+                foreach (var r in joined) if (r.Handle != IntPtr.Zero) {
+                    CloseHandle(r.Handle); r.Handle = IntPtr.Zero;
+                }
+            }
             if (Stopped) foreach (var r in opened) if (r.Handle != IntPtr.Zero) CloseHandle(r.Handle);
             CloseHandle(port);
         }
@@ -677,6 +879,36 @@ function Get-GuiHiddenLauncherRecords([string] $Path) {
     return $records
 }
 
+function Get-GuiHiddenRoleDumpDirectory($Leaf, [string] $Run) {
+    if ($Leaf.id -ceq 'role-pairs' -and $Leaf.roleDump -is [bool] -and $Leaf.roleDump) {
+        return Join-Path $Run 'role-dump'
+    }
+    return $null
+}
+
+function Invoke-GuiHiddenRoleSupervisor([string[]] $Arguments) {
+    $supervisor = Join-Path $repoRoot 'ci\role_supervisor.py'
+    python -I $supervisor @Arguments 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The thread-role supervisor could not write its receipt.' }
+}
+
+function Write-GuiHiddenRoleManifest($Rows, [hashtable] $Launcher, [int] $LeafPid, [string] $Run, [string] $Logs, [switch] $NoLaunch) {
+    $app = @($Rows | Where-Object {
+        $_.InCopy -and $_.Image -ieq 'noctty.exe' -and $_.Parent -eq $LeafPid -and
+            $Launcher.ContainsKey($_.Pid) -and $Launcher[$_.Pid] -eq $_.Creation
+    })
+    if ($Launcher.Count -ne 1 -or $app.Count -ne 1 -or $null -eq $app[0].Exit) {
+        throw 'The role-pairs copy has no unique, launcher-bound exit.'
+    }
+    $state = Join-Path $Run 'role-supervisor'
+    $manifest = Join-Path $Run 'role-manifest.tsv'
+    $identity = @([string]$app[0].Pid, [string]$Launcher[$app[0].Pid], 'gui')
+    if (-not $NoLaunch) { Invoke-GuiHiddenRoleSupervisor (@('launch', $state, $manifest) + $identity) }
+    Invoke-GuiHiddenRoleSupervisor (@('exit', $state, $manifest, 'composite') + $identity +
+        @([string]$app[0].Exit, (Join-Path $Logs 'role-pairs-stderr.log')))
+    Invoke-GuiHiddenRoleSupervisor @('seal', $state, $manifest)
+}
+
 # The leaf's verdict on its job's processes (design §4.1): every joiner read; every cmd read, System32's (its loaded
 # image by path and identity, and its command line) and with /D before its payload, at least `ExpectedShells` of them;
 # every noctty.exe or noctty.com in the copy (image path and identity), keeping the argument rule
@@ -687,27 +919,55 @@ function Get-GuiHiddenLauncherRecords([string] $Path) {
 # - a noctty.exe that an accounted noctty.com forwarded (its exact child).
 # "Exact child": the child's parent PID is a read joiner created no later than the child, so a reused PID cannot
 # vouch. Anything else fails, whoever started it (H2 on #740; Opus M1: a leaf's own shell starting noctty).
+# A joiner the reader could not read because it had already exited (`ExitedBeforeRead`: its open found no process under
+# its PID, its PID already named a process outside the job, or its read failed with the termination kind and its
+# pinned handle signalled within ExitWaitMs with a matching exit time, each before the runner ended the job;
+# JobWatch's `GoneBeforeStop`, `Pinned` and `ExitedBy`) is counted apart and does not fail the leaf: on `main`, push run 45561987608 failed twice, and push run 44997457453 once, on unread joiners alone (TD
+# D112). A live joiner the reader could not read still fails it. One whose image class 27 read after the Win32 read
+# failed (NtImagePathOf) is read, exited or not, so every rule applies to it: a stray noctty that exits fast fails the
+# copy or accounting rule (council no-seat N6). Of the rules that need its command line, a noctty's argument rule is
+# excused when that read failed on its exit, but a cmd's shell rule, which is one too, applies and fails it. An exited one vouches for no child (`parentOf`), not
+# even a noctty whose image was read and whose command line was not, though a launcher record still accounts for that
+# noctty itself (CodeRabbit and Sourcery on #752). The one exception: an accounted noctty.com so exited still vouches
+# for the exact child noctty.exe it forwarded when that child's own arguments were read and kept the argument rule,
+# since noctty.com forwards its command line verbatim (`exitedForwarder`, council no-seat N7). A cmd whose command line was not read still fails the leaf whether
+# or not it had exited, since its /D is what the shell rule proves.
 function Get-GuiHiddenProcessVerdict($Rows, [hashtable] $Launcher, [int] $TotalProcesses, [int] $ExpectedShells, [string] $Token, [int] $LeafPid) {
     # A joiner counts as read only with its image too: one whose image could not be read (opened and pinned, but
-    # QueryFullProcessImageName failed) could be a cmd or a noctty, so it is unreadable, and the verdict fails.
+    # neither QueryFullProcessImageName nor class 27, NtImagePathOf, read it) could be a cmd or a noctty, so it is
+    # unreadable, and the verdict fails unless it had exited first. One that class 27 read is read, exited or not.
     $isRead = { param($Row) -not $Row.OpenFailed -and -not $Row.Unpinned -and -not [string]::IsNullOrEmpty($Row.Image) }
     $byPid = @{}
     foreach ($row in $Rows) { if (& $isRead $row) { $byPid[$row.Pid] = $row } }
     $read = @($Rows | Where-Object { & $isRead $_ }).Count
+    $exitedUnread = @($Rows | Where-Object { -not (& $isRead $_) -and $_.ExitedBeforeRead -eq $true })
     $cmds = @($Rows | Where-Object { $_.IsCmd })
     $nocttyRows = @($Rows | Where-Object { $_.IsNoctty })
     $parentOf = {
         param($Row)
         $parent = $byPid[$Row.Parent]
-        if ($null -eq $parent -or $parent.Pid -eq $Row.Pid -or $parent.Creation -gt $Row.Creation) { return $null }
+        if ($null -eq $parent -or $parent.ExitedBeforeRead -eq $true -or $parent.Pid -eq $Row.Pid -or $parent.Creation -gt $Row.Creation) { return $null }
         return $parent
     }
+    # Council no-seat N7: a noctty.com not running a CLI action returns right after CreateProcessW, so it may exit before
+    # its command line is read, and `parentOf` drops it. It forwards its command line verbatim, so such a CLI, read
+    # (its image) and exited with its command line unread, is the exact parent the forward rule may still take for a
+    # noctty.exe whose own arguments were read and kept the argument rule.
+    $exitedForwarder = {
+        param($Row)
+        $cli = $byPid[$Row.Parent]
+        if ($null -eq $cli -or $cli.Pid -eq $Row.Pid -or $cli.Creation -gt $Row.Creation -or $cli.Image -ine 'noctty.com' -or
+            $cli.ExitedBeforeRead -ne $true -or ($null -ne $cli.Argv -and $cli.Argv.Count -ge 1)) { return $null }
+        return $cli
+    }
     $accounted = @{}
-    $argumentRefused = 0; $argvUnread = 0; $outsideCopy = 0
+    $argumentRefused = 0; $argvUnread = 0; $argvExited = 0; $outsideCopy = 0
     foreach ($row in @($nocttyRows | Sort-Object Creation)) {
         if (-not $row.InCopy) { $outsideCopy++ }
-        if ($null -eq $row.Argv -or $row.Argv.Count -lt 1) { $argvUnread++ }
+        $argvKept = $false
+        if ($null -eq $row.Argv -or $row.Argv.Count -lt 1) { if ($row.ExitedBeforeRead -eq $true) { $argvExited++ } else { $argvUnread++ } }
         elseif (Get-InteractiveWin11HostedArgumentRefusal -Arguments @($row.Argv | Select-Object -Skip 1) -Token $Token) { $argumentRefused++ }
+        else { $argvKept = $true }
         $recorded = $Launcher.ContainsKey($row.Pid) -and $Launcher[$row.Pid] -eq $row.Creation
         $parent = & $parentOf $row
         $viaShell = $false; $forwarded = $false
@@ -719,19 +979,37 @@ function Get-GuiHiddenProcessVerdict($Rows, [hashtable] $Launcher, [int] $TotalP
         if ($null -ne $parent -and $row.Image -ieq 'noctty.exe') {
             $forwarded = $parent.Image -ieq 'noctty.com' -and $accounted.ContainsKey($parent.Pid)
         }
+        elseif ($row.Image -ieq 'noctty.exe' -and $argvKept) {
+            $cli = & $exitedForwarder $row
+            $forwarded = $null -ne $cli -and $accounted.ContainsKey($cli.Pid)
+        }
         if ($row.InCopy -and ($recorded -or $viaShell -or $forwarded)) { $accounted[$row.Pid] = $true }
     }
     $unaccounted = $nocttyRows.Count - $accounted.Count
     # Every process the launcher recorded must be a joiner the reader read, by PID and creation time: one the job never
-    # reported, or reported unread, fails the leaf (#738's notSeenInJob; PROBE-JOB-WATCH-OPEN-FIRST-01).
-    $launcherNotSeen = @($Launcher.Keys | Where-Object { -not ($byPid.ContainsKey($_) -and $byPid[$_].Creation -eq $Launcher[$_]) }).Count
+    # reported, or reported unread, fails the leaf (#738's notSeenInJob; PROBE-JOB-WATCH-OPEN-FIRST-01). One the reader
+    # pinned by the same PID and creation time that had exited before its image was read was seen, and is counted apart.
+    # The exited rows are keyed by PID and creation time, so a later generation of a reused PID cannot hide the
+    # launcher's (Sourcery on #752). An unopened or unpinned row has no creation time and matches no record.
+    $exitedPinned = @{}
+    foreach ($row in $exitedUnread) { if (-not $row.OpenFailed -and -not $row.Unpinned -and $row.Creation -ne 0) { $exitedPinned["$($row.Pid)/$($row.Creation)"] = $true } }
+    $launcherRead = { param($Id) $byPid.ContainsKey($Id) -and $byPid[$Id].Creation -eq $Launcher[$Id] }
+    $launcherExitedFirst = { param($Id) -not (& $launcherRead $Id) -and $exitedPinned.ContainsKey("$Id/$($Launcher[$Id])") }
+    $launcherExited = @($Launcher.Keys | Where-Object { & $launcherExitedFirst $_ }).Count
+    $launcherNotSeen = @($Launcher.Keys | Where-Object { -not (& $launcherRead $_) -and -not (& $launcherExitedFirst $_) }).Count
     $cmdPassing = @($cmds | Where-Object { $_.CmdRead -and $_.CmdSystem -and $_.CmdAutoRunOff }).Count
     $verdict = [ordered]@{
         jobTotalProcesses = $TotalProcesses
         processesRead = $read
-        unopened = @($Rows | Where-Object { $_.OpenFailed }).Count
-        unpinned = @($Rows | Where-Object { $_.Unpinned }).Count
-        imageUnread = @($Rows | Where-Object { -not $_.OpenFailed -and -not $_.Unpinned -and [string]::IsNullOrEmpty($_.Image) }).Count
+        # The unread joiners: `unopened`, `unpinned` and `imageUnread` count the live ones, which fail the leaf; the
+        # `...Exited` counts, the ones that had exited before the read, which do not.
+        processesExitedUnread = $exitedUnread.Count
+        unopened = @($Rows | Where-Object { $_.OpenFailed -and $_.ExitedBeforeRead -ne $true }).Count
+        unopenedExited = @($exitedUnread | Where-Object { $_.OpenFailed }).Count
+        unpinned = @($Rows | Where-Object { $_.Unpinned -and $_.ExitedBeforeRead -ne $true }).Count
+        unpinnedExited = @($exitedUnread | Where-Object { $_.Unpinned }).Count
+        imageUnread = @($Rows | Where-Object { -not $_.OpenFailed -and -not $_.Unpinned -and [string]::IsNullOrEmpty($_.Image) -and $_.ExitedBeforeRead -ne $true }).Count
+        imageUnreadExited = @($exitedUnread | Where-Object { -not $_.OpenFailed -and -not $_.Unpinned }).Count
         shellsExpected = $ExpectedShells
         shellsObserved = $cmds.Count
         shellsPassing = $cmdPassing
@@ -743,10 +1021,12 @@ function Get-GuiHiddenProcessVerdict($Rows, [hashtable] $Launcher, [int] $TotalP
         nocttyUnaccounted = $unaccounted
         nocttyOutsideCopy = $outsideCopy
         nocttyArgvUnread = $argvUnread
+        nocttyArgvUnreadExited = $argvExited
         nocttyArgumentRefused = $argumentRefused
         launcherNotSeen = $launcherNotSeen
+        launcherExitedUnread = $launcherExited
     }
-    $verdict.passed = $TotalProcesses -eq $Rows.Count -and $read -eq $Rows.Count -and $cmdPassing -eq $cmds.Count -and
+    $verdict.passed = $TotalProcesses -eq $Rows.Count -and ($read + $exitedUnread.Count) -eq $Rows.Count -and $cmdPassing -eq $cmds.Count -and
         $cmds.Count -ge $ExpectedShells -and $unaccounted -eq 0 -and $outsideCopy -eq 0 -and $argvUnread -eq 0 -and $argumentRefused -eq 0 -and $launcherNotSeen -eq 0
     return $verdict
 }
@@ -853,7 +1133,7 @@ function Get-GuiHiddenFailureKinds($Record) {
 }
 
 # Runs one leaf on its own private desktop and returns its record (allowlisted values only).
-function Invoke-GuiHiddenLeaf($Leaf, [string] $Bin, [System.Collections.IDictionary] $Build, [string] $RunRoot) {
+function Invoke-GuiHiddenLeaf($Leaf, [string] $Bin, [System.Collections.IDictionary] $Build, [string] $RunRoot, [string] $RoleControl) {
     $id = [string]$Leaf.id
     $run = Join-Path $RunRoot $id
     [void](New-Item -ItemType Directory -Path $run)
@@ -861,6 +1141,7 @@ function Invoke-GuiHiddenLeaf($Leaf, [string] $Bin, [System.Collections.IDiction
     $record = [ordered]@{ leaf = $id; passed = $false; stage = 'staging' }
     $desktop = [IntPtr]::Zero; $job = [IntPtr]::Zero; $watch = $null; $pi = $null; $heldConpty = @()
     $saved = @{}
+    $roleDump = Get-GuiHiddenRoleDumpDirectory $Leaf $run
     try {
         New-GuiHiddenCopy -Bin $Bin -Copy $copy -Build $Build
         # The ConPTY pair is held open (read sharing only) and hashed through those handles until the job has ended.
@@ -884,17 +1165,25 @@ function Invoke-GuiHiddenLeaf($Leaf, [string] $Bin, [System.Collections.IDiction
             NOCTTY_INTERACTIVE_MEASURE_AUMID = '1'
             LOCALAPPDATA = (Join-Path $run 'localappdata')
             APPDATA = (Join-Path $run 'appdata')
+            NOCTTY_THREAD_ROLE_DUMP = $roleDump
         }
-        foreach ($name in $leafEnvironment.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $leafEnvironment[$name]) }
+        # Clear inherited dumps for every other leaf. The recorder requires an existing directory.
+        if ($roleDump) { [void](New-Item -ItemType Directory -Path $roleDump) }
+        $nullString = [System.Management.Automation.Language.NullString]::Value
+        foreach ($name in $leafEnvironment.Keys) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, ($leafEnvironment[$name] ?? $nullString))
+        }
         $pwsh = (Get-Command pwsh.exe).Source
         $script = Join-Path $repoRoot ([string]$Leaf.script)
         $arguments = @($Leaf.arguments | ForEach-Object { [string]$_ })
+        if ($roleDump -and $RoleControl -eq 'NoKey') { $arguments += '-NoKey' }
         foreach ($argument in $arguments) { if ($argument -match '[\s"]') { throw 'A plan argument cannot hold whitespace or a quote.' } }
         $line = ('"{0}" -NoProfile -NonInteractive -File "{1}"' -f $pwsh, $script) + $(if ($arguments.Count) { ' ' + ($arguments -join ' ') } else { '' })
         $started = [datetime]::UtcNow
         $pi = [GuiHiddenRunnerNative]::Launch($pwsh, $line, $repoRoot, "WinSta0\$desktopName", $job, (Join-Path $run 'leaf.log'))
         $leafPid = $pi.pid
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, ($saved[$name] ?? $nullString)) }
         $saved = @{}
         $deadline = $started.AddSeconds([int]$Leaf.timeoutSeconds)
         $defaultWindows = 0; $defaultWalkFailed = $false; $timedOut = $false
@@ -922,20 +1211,22 @@ function Invoke-GuiHiddenLeaf($Leaf, [string] $Bin, [System.Collections.IDiction
         $record.seconds = [math]::Round(([datetime]::UtcNow - $started).TotalSeconds, 1)
         $record.timedOut = $timedOut
         $record.exitCode = $exitCode
-        $total = [GuiHiddenRunnerNative]::StopRunJob($job)
+        $total = [GuiHiddenRunnerNative]::StopRunJob($job, $watch)
         # The reader takes every joiner the job reported before it stops (at most 5 s); the verdict gates on the job's
         # own TotalProcesses, so one it missed fails the leaf rather than passing unread.
         $drainDeadline = [datetime]::UtcNow.AddSeconds(5)
         while ($watch.Taken -lt $total -and [datetime]::UtcNow -lt $drainDeadline) { Start-Sleep -Milliseconds 50 }
         Start-Sleep -Milliseconds 100
-        $watch.Dispose()
+        $launcher = Get-GuiHiddenLauncherRecords (Join-Path $run 'launcher-pids.txt')
+        if ($roleDump -and $launcher.Count -eq 1) {
+            $rolePid = @($launcher.Keys)[0]
+            $watch.Finish($rolePid, $launcher[$rolePid], $leafPid)
+        } else { $watch.Dispose() }
         $record.watchFaulted = [bool]$watch.Faulted
         $record.watchStopped = [bool]$watch.Stopped
         $rows = @($watch.Snapshot())
         $watch = $null
-        $launcher = Get-GuiHiddenLauncherRecords (Join-Path $run 'launcher-pids.txt')
         $record.processes = Get-GuiHiddenProcessVerdict $rows $launcher $total ([int]$Leaf.expectedShells) $token $leafPid
-        $rows = $null
         $record.defaultWindows = $defaultWindows
         $record.defaultWalkFailed = $defaultWalkFailed
         $record.receipt = Test-GuiHiddenLeafReceipt (Join-Path $run 'leaf-receipt.json')
@@ -961,6 +1252,10 @@ function Invoke-GuiHiddenLeaf($Leaf, [string] $Bin, [System.Collections.IDiction
         # A run directory that holds a reparse point already fails the leaf, and its logs are not read, so the runner
         # never reads through a link the leaf made (CodeRabbit on #740).
         $logs = Join-Path $run "sandbox-$token\logs"
+        if ($roleDump -and $record.reparsePoints -eq 0) {
+            Write-GuiHiddenRoleManifest $rows $launcher $leafPid $run $logs -NoLaunch:($RoleControl -eq 'NoLaunch')
+        }
+        $rows = $null
         $logTexts = @(if ($record.reparsePoints -eq 0) { Get-ChildItem -LiteralPath $logs -Filter '*.log' -File -ErrorAction SilentlyContinue | ForEach-Object { [IO.File]::ReadAllText($_.FullName) } })
         $record.rendererFallbackLogs = @($logTexts | Where-Object { $_.Contains('; trying the Direct3D 11 beta') }).Count
         $rendererStartups = Get-GuiHiddenRendererStartups $logTexts
@@ -980,7 +1275,7 @@ function Invoke-GuiHiddenLeaf($Leaf, [string] $Bin, [System.Collections.IDiction
         try { [IO.File]::AppendAllText((Join-Path $run 'runner-error.txt'), ($_ | Out-String)) } catch { }
     }
     finally {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, ($saved[$name] ?? $nullString)) }
         if ($null -ne $watch) { $watch.Dispose() }
         if ($job -ne [IntPtr]::Zero) {
             try { [void][GuiHiddenRunnerNative]::StopRunJob($job) } catch { $record.passed = $false; $record.jobCleanupFailed = $true }
@@ -1233,6 +1528,9 @@ try {
     $Leaves = @($Leaves | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $selected = @($plan.leaves | Where-Object { $Leaves.Count -eq 0 -or $_.id -in $Leaves })
     if ($Leaves.Count -gt 0 -and $selected.Count -ne $Leaves.Count) { throw 'An -Leaves id is not in the plan.' }
+    if ($RoleControl -and ($selected.Count -ne 1 -or $selected[0].id -cne 'role-pairs')) {
+        throw '-RoleControl requires -Leaves role-pairs.'
+    }
     # A subset run is for diagnosis: its result never passes the full scenario (CodeRabbit on #740).
     $subset = $selected.Count -lt @($plan.leaves).Count
 }
@@ -1295,7 +1593,7 @@ if ($exit -eq 0) {
             [void](New-Item -ItemType Directory -Path $runRoot)
             foreach ($leaf in $selected) {
                 Write-Host "gui-hidden: $($leaf.id)"
-                $leafRecord = Invoke-GuiHiddenLeaf -Leaf $leaf -Bin $bin -Build $binding -RunRoot $runRoot
+                $leafRecord = Invoke-GuiHiddenLeaf -Leaf $leaf -Bin $bin -Build $binding -RunRoot $runRoot -RoleControl $RoleControl
                 $leafRecords.Add($leafRecord)
                 # The record writer applies its rejections (and the failed verdict they mean) before it writes, so the
                 # receipt and the result carry one verdict (CodeRabbit on #740).

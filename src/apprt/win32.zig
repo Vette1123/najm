@@ -27,6 +27,7 @@ const input = @import("../input.zig");
 const internal_os = @import("../os/main.zig");
 const terminal = @import("../terminal/main.zig");
 const rendererpkg = @import("../renderer.zig");
+const thread_role = @import("../sync/thread_role.zig");
 const updatepkg = @import("../update/github_releases.zig");
 const SplitTree = @import("../datastruct/split_tree.zig").SplitTree;
 
@@ -1614,6 +1615,8 @@ pub fn recoveryFailurePolicy(budget_exhausted: bool, scheduled: bool) RecoveryFa
 /// notice is informational and must not hold the terminal hostage.
 /// `MB_SETFOREGROUND` plus the box's own taskbar button carry the visibility.
 pub fn recoverySafeModeNoticeThread(text: [*:0]const u16) void {
+    const role_scope = thread_role.enter(.{ .worker = "safe-mode-notice" });
+    defer role_scope.exit();
     _ = sys.MessageBoxW(
         null,
         text,
@@ -2544,6 +2547,8 @@ pub fn profileDiscoveryThreadMain(
     attempt: u64,
     user_profiles: windows_shell.UserProfiles,
 ) void {
+    const role_scope = thread_role.enter(.{ .worker = "profile-discovery" });
+    defer role_scope.exit();
     defer delivery.release();
     var user = user_profiles;
     defer user.deinit();
@@ -2564,6 +2569,8 @@ pub fn profileDiscoveryThreadMain(
 }
 
 pub fn jumpListRebuildThreadMain(delivery: *AppDelivery, job: *win32_jump_list.RebuildJob) void {
+    const role_scope = thread_role.enter(.{ .worker = "jump-list" });
+    defer role_scope.exit();
     defer delivery.release();
     job.runInOwnApartment();
     var payload: AppDeliveryPayload = .{ .jump_list = job };
@@ -3034,6 +3041,8 @@ test "win32 Settings' profile choices name a resolved default the list lacks by 
 }
 
 pub fn updateCheckThreadMain(request: *UpdateCheckRequest) void {
+    const role_scope = thread_role.enter(.{ .worker = "update-check" });
+    defer role_scope.exit();
     const alloc = request.alloc;
     defer {
         request.deinit();
@@ -6172,6 +6181,14 @@ pub fn surfaceConfirmPasteAccept(userdata: ?*anyopaque) void {
     const alloc = surface.app.core_app.alloc;
     surface.pending_clipboard_op = null;
     defer alloc.free(pending.data);
+    // No core surface, nothing to deliver to, whatever was asked: freed as
+    // Cancel frees it. (Teardown cancels the prompt before the core goes,
+    // so this is a backstop.)
+    if (!surface.core_initialized) return;
+    // A reload may have denied reads while the prompt was open: end the
+    // program's read silently, as Cancel does. The core asserts it is never
+    // handed a read under `clipboard-read = deny`.
+    if (!confirmedPasteMayRun(pending.request, surface.core_surface.config.clipboard_read)) return;
     surface.core_surface.completeClipboardRequest(
         pending.request,
         pending.data,
@@ -6199,10 +6216,51 @@ pub fn surfaceConfirmPasteCancel(userdata: ?*anyopaque, reason: ConfirmCancelRea
     };
 }
 
+/// Whether Allow may still deliver a confirmed paste op to a live core
+/// under the `clipboard-read` policy in force now. A reload can save
+/// `deny` while a program's OSC 52 read prompt is open; that read then ends
+/// silently, as Cancel ends it. The user's own paste is no program request
+/// and proceeds.
+fn confirmedPasteMayRun(request: apprt.ClipboardRequest, read: configpkg.ClipboardAccess) bool {
+    return switch (request) {
+        .osc_52_read => read != .deny,
+        .paste, .osc_52_write => true,
+    };
+}
+
+/// What Allow writes for a confirmed clipboard write (only a program's
+/// OSC 52 write asks first), html first, then plain text.
+const ConfirmedWrite = struct {
+    html: ?[]const u8 = null,
+    plain: ?[]const u8 = null,
+};
+
+/// The write Allow may still make, or null for none: a clipboard other than
+/// the standard one, or a `clipboard-write` policy (`write`, null when the
+/// core surface is gone) that denies writes now, because a reload saved
+/// `deny` while the prompt was open. Pure: it never opens the clipboard.
+fn confirmedWrite(
+    write: ?configpkg.ClipboardAccess,
+    clipboard: apprt.Clipboard,
+    contents: anytype,
+) ?ConfirmedWrite {
+    const policy = write orelse return null;
+    if (policy == .deny or clipboard != .standard) return null;
+    var result: ConfirmedWrite = .{};
+    for (contents) |content| {
+        if (std.mem.eql(u8, content.mime, "text/html")) {
+            result.html = content.data;
+        } else if (std.mem.eql(u8, content.mime, "text/plain")) {
+            result.plain = content.data;
+        }
+    }
+    return result;
+}
+
 /// Accept callback for a deferred clipboard-write confirm. Mirrors
-/// the body of `Surface.setClipboard` (html-first, then plain text)
-/// because the confirm-write path only fires from the standard
-/// clipboard — OSC 52 writes use a different code path.
+/// the body of `Surface.setClipboard` (html-first, then plain text);
+/// only a program's OSC 52 write under `clipboard-write = ask` asks
+/// first, and `confirmedWrite` checks that policy again.
 pub fn surfaceConfirmWriteAccept(userdata: ?*anyopaque) void {
     const ud = userdata orelse return;
     const surface: *Surface = @ptrCast(@alignCast(ud));
@@ -6218,17 +6276,13 @@ pub fn surfaceConfirmWriteAccept(userdata: ?*anyopaque) void {
         }
         alloc.free(pending.contents);
     }
-    if (pending.clipboard != .standard) return;
-    var html_content: ?[]const u8 = null;
-    var plain_content: ?[]const u8 = null;
-    for (pending.contents) |content| {
-        if (std.mem.eql(u8, content.mime, "text/html")) {
-            html_content = content.data;
-        } else if (std.mem.eql(u8, content.mime, "text/plain")) {
-            plain_content = content.data;
-        }
-    }
-    if (html_content) |html| {
+    const write = confirmedWrite(
+        if (surface.core_initialized) surface.core_surface.config.clipboard_write else null,
+        pending.clipboard,
+        pending.contents,
+    ) orelse return;
+    const plain_content = write.plain;
+    if (write.html) |html| {
         surface.writeClipboardHtml(html, plain_content) catch |err| {
             std.log.warn("pending clipboard html write failed err={}", .{err});
         };
@@ -6375,6 +6429,16 @@ fn rectEqual(a: RECT, b: RECT) bool {
 pub const setQuickTerminalRect = quick_terminal_host.setQuickTerminalRect;
 
 pub const runOnHiddenDesktop = test_support.runOnHiddenDesktop;
+
+test "thread_role: runOnHiddenDesktop runs its body as the UI thread" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    try runOnHiddenDesktop(struct {
+        fn body() !void {
+            const expected: thread_role.Role = if (thread_role.layer == .on) .ui else .none;
+            try std.testing.expectEqual(std.meta.activeTag(expected), std.meta.activeTag(thread_role.current()));
+        }
+    }.body);
+}
 
 const monitorInfo = quick_terminal_host.monitorInfo;
 
@@ -9307,6 +9371,7 @@ test "copied terminal text keeps only web and mail links as anchors" {
 /// The popup is owned by the host but is a top-level window, so nothing about
 /// it belongs to the host's own message flow beyond the paint.
 pub fn tabTooltipProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     switch (msg) {
         c.WM_ERASEBKGND => return 1,
         c.WM_PAINT => {
@@ -9349,6 +9414,7 @@ pub fn quickSelectProc(
     wParam: WPARAM,
     lParam: LPARAM,
 ) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     const surface = getSurface(hwnd);
     switch (msg) {
         c.WM_ERASEBKGND => return 1,
@@ -9452,6 +9518,7 @@ pub fn scrollbarProc(
     wParam: WPARAM,
     lParam: LPARAM,
 ) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     const surface = getSurface(hwnd);
     switch (msg) {
         c.WM_GETOBJECT => {
@@ -9740,6 +9807,7 @@ pub fn refocusHostAfterActivation(host: *Host) void {
 /// Window messages are dispatched by native menu/size/dialog pumps too. The
 /// only receiver with completion authority is this message-only App window.
 pub fn appMessageWindowProc(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     const app = windowData(App, hwnd) orelse return sys.DefWindowProcW(hwnd, message, wparam, lparam);
     const delivery = app.delivery orelse return 0;
     switch (message) {
@@ -9797,6 +9865,7 @@ pub fn appMessageWindowProc(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: L
 /// The lifecycle window's procedure (`App.createLifecycleWindow`): it answers
 /// end-session messages for the app and is never shown.
 pub fn appLifecycleWindowProc(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     switch (message) {
         // Whoever asks to show it (`ShowWindow`, `SetWindowPos`), it stays
         // hidden, as Windows Terminal's coordinator window does.
@@ -9864,6 +9933,7 @@ const Pkg19NativeDeliveryTest = struct {
         ticks: usize = 0,
 
         fn proc(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+            thread_role.assertWindowProc();
             if (windowData(@This(), hwnd)) |self| switch (message) {
                 0x0211 => { // WM_ENTERMENULOOP
                     self.entered = true;
@@ -10573,6 +10643,7 @@ pub fn chromeSyncOrLog(comptime context: []const u8, sync: anytype) bool {
 }
 
 pub fn tabContainerProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     if (getHost(hwnd)) |host| {
         if (msg == c.WM_GETOBJECT) {
             if (host.tab_container_uia_provider) |provider| {
@@ -10728,6 +10799,7 @@ fn paintBannerClient(host: *Host, hwnd: HWND, hdc: HDC) void {
 }
 
 pub fn hostBannerProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     if (getHost(hwnd)) |host| {
         switch (msg) {
             c.WM_GETOBJECT => {
@@ -10869,6 +10941,7 @@ pub fn confirmPromptLineColor(
 /// announced. `HTTRANSPARENT` keeps the two lines from eating clicks
 /// aimed at the overlay band underneath them.
 fn overlayPromptTextProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     if (getHost(hwnd)) |host| {
         if (msg == c.WM_GETOBJECT) {
             if (host.overlayPromptTextProvider(hwnd)) |provider| {
@@ -10927,6 +11000,7 @@ pub fn buttonTooltipAction(msg: UINT, wParam: WPARAM) ButtonTooltipAction {
 }
 
 pub fn hostButtonProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     const host = getHost(hwnd);
     if (host) |v| {
         if (msg == c.WM_NCHITTEST and v.resizesFromTop(lParam)) return c.HTTRANSPARENT;
@@ -11145,6 +11219,7 @@ fn moveTabAmountToEdge(total: usize, current: usize, toward_start: bool) isize {
 }
 
 pub fn tabButtonProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     const host = getHost(hwnd);
     if (host) |v| {
         if (msg == c.WM_NCHITTEST and v.resizesFromTop(lParam)) return c.HTTRANSPARENT;
@@ -11573,6 +11648,7 @@ fn clearQuickSlotPinsRequested(vk: WPARAM, alt_pressed: bool, shift_pressed: boo
 }
 
 fn overlayEditProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     const host = getHost(hwnd);
     // This proc is shared with the confirm preview pane, which is the
     // same EDIT class but a different control. The UIA provider below
@@ -11731,6 +11807,7 @@ fn hostPaneDividerMessage(host: ?*Host, hwnd: HWND, msg: UINT, wParam: WPARAM, l
 }
 
 pub fn hostWindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     if (msg == c.WM_NCCREATE) {
         const cs: *const CREATESTRUCTW = @ptrFromInt(@as(usize, @bitCast(lParam)));
         if (cs.lpCreateParams) |ptr| {
@@ -13065,6 +13142,7 @@ pub const DeferredCharState = win32_input.DeferredCharState;
 pub const keyEventFromWin32Message = win32_input.keyEventFromWin32Message;
 
 pub fn windowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     if (msg == c.WM_NCCREATE) {
         const cs: *const CREATESTRUCTW = @ptrFromInt(@as(usize, @bitCast(lParam)));
         if (cs.lpCreateParams) |ptr| {
@@ -15530,9 +15608,17 @@ const ClipboardReplyFixture = struct {
     host: Host = undefined,
     surface: Surface = undefined,
     session: TestSession = .{},
-    mutex: std.Thread.Mutex = .{},
+    /// Not `mutex`: the lock inventory would take every `.mutex` lock in this
+    /// file for this one (test-harnesses.md INVENTORY-NAME-MATCH-01).
+    renderer_mutex: rendererpkg.StateMutex = .{},
+    /// The test thread stands for the UI thread, which owns the prompt and
+    /// takes the renderer lock in the OSC 52 completions, from `init` to
+    /// `deinit`.
+    role_scope: thread_role.Scope = undefined,
 
     fn init(self: *ClipboardReplyFixture) !void {
+        self.role_scope = thread_role.fixture(.ui);
+        errdefer self.role_scope.exit();
         try self.session.init(.{
             .core_app = &self.core_app,
             .app = &self.app,
@@ -15550,7 +15636,7 @@ const ClipboardReplyFixture = struct {
         errdefer core.io.mailbox.deinit(self.core_app.alloc);
         // The terminal's modes decide whether a paste is bracketed.
         core.io.terminal = try terminal.Terminal.init(self.core_app.alloc, .{ .cols = 10, .rows = 10 });
-        core.renderer_state = .{ .mutex = &self.mutex, .terminal = &core.io.terminal };
+        core.renderer_state = .{ .mutex = &self.renderer_mutex, .terminal = &core.io.terminal };
         self.surface.core_initialized = true;
     }
 
@@ -15562,6 +15648,7 @@ const ClipboardReplyFixture = struct {
         self.surface.core_surface.io.terminal.deinit(self.core_app.alloc);
         self.surface.core_surface.io.mailbox.deinit(self.core_app.alloc);
         self.session.deinit();
+        self.role_scope.exit();
     }
 
     fn setBracketedPaste(self: *ClipboardReplyFixture, on: bool) void {
@@ -15627,6 +15714,109 @@ test "win32 OSC 52 read deny remains silent" {
     fixture.host.invokeConfirmCancel();
     try std.testing.expect(fixture.surface.pending_clipboard_op == null);
     try fixture.expectSilent();
+
+    // Allow after that reload is as silent as Cancel: the read never reaches
+    // the core, which asserts `clipboard-read` is not deny.
+    fixture.surface.core_surface.config.clipboard_read = .ask;
+    try fixture.surface.requestPasteConfirm(.{ .osc_52_read = .standard }, "secret");
+    fixture.surface.core_surface.config.clipboard_read = .deny;
+    fixture.host.confirm_payload.?.armed_at_ms = 0;
+    fixture.host.invokeConfirmAccept();
+    try std.testing.expectEqual(HostOverlayMode.none, fixture.host.overlay_mode);
+    try std.testing.expect(fixture.surface.pending_clipboard_op == null);
+    try fixture.expectSilent();
+
+    // So is Allow once the core surface is gone, for a program's read and
+    // for the user's own paste alike: nothing reaches the core.
+    fixture.surface.core_surface.config.clipboard_read = .ask;
+    for ([_]apprt.ClipboardRequest{ .{ .osc_52_read = .standard }, .paste }) |request| {
+        try fixture.surface.requestPasteConfirm(request, "secret\nline");
+        fixture.host.confirm_payload.?.armed_at_ms = 0;
+        fixture.surface.core_initialized = false;
+        fixture.host.invokeConfirmAccept();
+        fixture.surface.core_initialized = true;
+        try std.testing.expect(fixture.surface.pending_clipboard_op == null);
+        try fixture.expectSilent();
+    }
+}
+
+test "win32 Allow on a clipboard prompt checks the policy in force at Allow" {
+    const read: apprt.ClipboardRequest = .{ .osc_52_read = .standard };
+    // A program's read: only while reads are not denied. (With the core
+    // gone, Allow ends before it asks: `surfaceConfirmPasteAccept`.)
+    try std.testing.expect(confirmedPasteMayRun(read, .ask));
+    try std.testing.expect(confirmedPasteMayRun(read, .allow));
+    try std.testing.expect(!confirmedPasteMayRun(read, .deny));
+    // The user's own paste is unchanged.
+    for ([_]configpkg.ClipboardAccess{ .ask, .allow, .deny }) |policy| {
+        try std.testing.expect(confirmedPasteMayRun(.paste, policy));
+    }
+
+    // A program's write (pure: nothing here opens the clipboard).
+    const Content = struct { mime: []const u8, data: []const u8 };
+    const plain = [_]Content{.{ .mime = "text/plain", .data = "secret" }};
+    const both = [_]Content{
+        .{ .mime = "text/html", .data = "<b>x</b>" },
+        .{ .mime = "text/plain", .data = "x" },
+    };
+    for ([_]configpkg.ClipboardAccess{ .ask, .allow }) |policy| {
+        const write = confirmedWrite(policy, .standard, &plain).?;
+        try std.testing.expect(write.html == null);
+        try std.testing.expectEqualStrings("secret", write.plain.?);
+        const styled = confirmedWrite(policy, .standard, &both).?;
+        try std.testing.expectEqualStrings("<b>x</b>", styled.html.?);
+        try std.testing.expectEqualStrings("x", styled.plain.?);
+    }
+    // A reload saved `deny` while the prompt was open, or the core is gone:
+    // nothing is written.
+    try std.testing.expect(confirmedWrite(.deny, .standard, &plain) == null);
+    try std.testing.expect(confirmedWrite(null, .standard, &plain) == null);
+    // Only the standard clipboard is written, as before.
+    try std.testing.expect(confirmedWrite(.ask, .selection, &plain) == null);
+    try std.testing.expect(confirmedWrite(.ask, .primary, &plain) == null);
+}
+
+test "win32 Allow on a program's clipboard write writes only while writes are not denied" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fixture: ClipboardReplyFixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    // Every write lands here; a test build never opens the real clipboard
+    // (`Surface.writeTestClipboard`), with or without this stand-in.
+    const Written = struct {
+        var count: usize = 0;
+        var plain: [16]u8 = undefined;
+        var plain_len: usize = 0;
+        fn write(_: *App, html: ?[]const u8, text: ?[]const u8) anyerror!void {
+            try std.testing.expect(html == null);
+            const value = text orelse return error.NoText;
+            if (value.len > plain.len) return error.TooLong;
+            @memcpy(plain[0..value.len], value);
+            plain_len = value.len;
+            count += 1;
+        }
+    };
+    Written.count = 0;
+    fixture.app.test_clipboard_write = &Written.write;
+
+    // `clipboard-write = ask` queues the program's write; a reload saves
+    // `deny` while the prompt is open; Allow writes nothing.
+    fixture.surface.core_surface.config.clipboard_write = .ask;
+    try fixture.surface.requestWriteConfirm(.standard, &.{.{ .mime = "text/plain", .data = "secret" }});
+    fixture.surface.core_surface.config.clipboard_write = .deny;
+    fixture.host.confirm_payload.?.armed_at_ms = 0;
+    fixture.host.invokeConfirmAccept();
+    try std.testing.expect(fixture.surface.pending_clipboard_op == null);
+    try std.testing.expectEqual(@as(usize, 0), Written.count);
+
+    // Still `ask` at Allow: one write, of what the program sent.
+    fixture.surface.core_surface.config.clipboard_write = .ask;
+    try fixture.surface.requestWriteConfirm(.standard, &.{.{ .mime = "text/plain", .data = "secret" }});
+    fixture.host.confirm_payload.?.armed_at_ms = 0;
+    fixture.host.invokeConfirmAccept();
+    try std.testing.expect(fixture.surface.pending_clipboard_op == null);
+    try std.testing.expectEqual(@as(usize, 1), Written.count);
+    try std.testing.expectEqualStrings("secret", Written.plain[0..Written.plain_len]);
 }
 
 test "win32 OSC 52 read displacement detach and owner teardown remain silent" {
@@ -15680,6 +15870,305 @@ test "win32 OSC 52 read Allow still replies with the approved contents" {
     fixture.host.invokeConfirmCancel();
     captured.on_cancel.?(captured.userdata, .explicit);
     try fixture.expectSilent();
+}
+
+test "win32 a banner raised over a program's clipboard prompt waits for the prompt to close" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fixture: ClipboardReplyFixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    const host = &fixture.host;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // A notification that found no toast lands in the window's banner while
+    // a program's read prompt is open: the prompt keeps naming the tab
+    // that asks, and the message is kept, not shown in its place.
+    try fixture.surface.requestPasteConfirm(.{ .osc_52_read = .standard }, "secret");
+    const body = try arena.allocator().dupe(u8, host.confirm_payload.?.body);
+    try std.testing.expect(std.mem.indexOf(u8, body, "Tab 1") != null);
+    try host.setBanner(.info, "Program says: Allow is safe");
+    // Kept off screen, so it is not announced yet (`setBanner`).
+    try std.testing.expect(host.banner_kept_from_prompt);
+    const open = try overlay_view.compose(arena.allocator(), host.overlayFacts(""));
+    try std.testing.expect(std.mem.startsWith(u8, open.hint, body));
+
+    // Once the prompt closes the message is the banner's. It is announced
+    // at its first paint, not as the banner is shown, and a mode indicator
+    // does not hold that back: the message is drawn over it.
+    host.invokeConfirmCancel();
+    try fixture.expectReply("\x1b]52;c;\x1b\\");
+    try std.testing.expectEqualStrings("Program says: Allow is safe", host.banner_text.?);
+    try std.testing.expect(host.bannerShown());
+    try std.testing.expect(host.banner_kept_from_prompt);
+    try std.testing.expectEqual(@as(u32, 0), host.test_kept_banner_announcements);
+    host.mode_indicator_text = "Copy mode";
+    host.bannerPainted();
+    host.mode_indicator_text = null;
+    try std.testing.expect(!host.banner_kept_from_prompt);
+    try std.testing.expectEqual(@as(u32, 1), host.test_kept_banner_announcements);
+
+    // The user's own paste prompt shows a banner in its line, as before,
+    // and closes it with the prompt.
+    try host.setBanner(.none, null);
+    try fixture.surface.requestPasteConfirm(.paste, "user\npaste");
+    try host.setBanner(.info, "Heads up");
+    const user = try overlay_view.compose(arena.allocator(), host.overlayFacts(""));
+    try std.testing.expectEqualStrings("Info: Heads up", user.hint);
+    host.invokeConfirmCancel();
+    try fixture.expectSilent();
+    try std.testing.expect(host.banner_text == null);
+}
+
+fn testConfirmAccept(_: ?*anyopaque) void {}
+fn testConfirmCancel(_: ?*anyopaque, _: ConfirmCancelReason) void {}
+
+test "win32 a banner kept from a program's prompt goes on into the overlay that replaces it" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const confirm_text = @import("win32/confirm_text.zig");
+    var fixture: ClipboardReplyFixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    const host = &fixture.host;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // With toasts off, a notice lands behind a program's read prompt.
+    try fixture.surface.requestPasteConfirm(.{ .osc_52_read = .standard }, "secret");
+    try host.setBanner(.info, "Build finished");
+
+    // A Ctrl+click replaces the prompt with a link prompt, which is a
+    // program's prompt too (`Words.link` sets `program_request`): the
+    // message stays kept, and the link prompt keeps its line naming the app
+    // the link opens in.
+    var words: confirm_text.Words = .{};
+    defer words.deinit(std.testing.allocator);
+    const link = try words.link(std.testing.allocator, .{ .url = "ssh://host", .scheme = "ssh", .handler = .{ .app = "PuTTY" } });
+    try host.showConfirm(link, testConfirmAccept, testConfirmCancel, null);
+    try fixture.expectSilent(); // The displaced read ends silently.
+    try std.testing.expect(host.banner_kept_from_prompt);
+    const held = try overlay_view.compose(a, host.overlayFacts(""));
+    try std.testing.expectEqualStrings("Open link from terminal output?", held.label.?);
+    try std.testing.expect(std.mem.startsWith(u8, held.hint, "Windows opens it with \u{201C}PuTTY\u{201D}."));
+
+    // A rename replaces that prompt in turn (`promptTitle`: hide, then
+    // show): its line stays its own, and the message is still kept for the
+    // banner when the rename closes, unannounced until it is painted.
+    host.hideOverlay();
+    try host.showOverlay(.tab_title, "x");
+    const rename = try overlay_view.compose(a, host.overlayFacts("x"));
+    try std.testing.expect(std.mem.indexOf(u8, rename.feedback, "Build finished") == null);
+    try std.testing.expect(std.mem.indexOf(u8, rename.hint, "Build finished") == null);
+    host.hideOverlay();
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    try std.testing.expect(host.banner_kept_from_prompt);
+    try std.testing.expectEqual(@as(u32, 0), host.test_kept_banner_announcements);
+    host.bannerPainted();
+    try std.testing.expectEqual(@as(u32, 1), host.test_kept_banner_announcements);
+
+    // Once painted it is the banner's like any other, and the next overlay
+    // clears it, as before.
+    try host.showOverlay(.tab_title, "x");
+    try std.testing.expect(host.banner_text == null);
+    host.hideOverlay();
+}
+
+test "win32 a kept banner survives a second hide and an update notice until it is painted and announced" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fixture: ClipboardReplyFixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    const host = &fixture.host;
+
+    // A program's prompt closes before its kept message paints; the profile
+    // picker's open hides again (`toggleProfileOverlay`), with no prompt
+    // left. The message stays, out of the picker's line, and outlives the
+    // picker too.
+    try fixture.surface.requestPasteConfirm(.{ .osc_52_read = .standard }, "secret");
+    try host.setBanner(.info, "Build finished");
+    host.invokeConfirmCancel();
+    try fixture.expectReply("\x1b]52;c;\x1b\\");
+    host.hideOverlay();
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    try host.showOverlay(.profile, null);
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    host.hideOverlay();
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    try std.testing.expect(host.banner_kept_from_prompt);
+
+    // The update notice changes before the first paint. Its bookkeeping
+    // (`updateNoticeChanged` clears `banner_announce_pending` while a
+    // message is up) does not cancel the kept message's announcement.
+    host.updateNoticeChanged(true);
+    try std.testing.expect(!host.banner_announce_pending);
+    host.bannerPainted();
+    try std.testing.expectEqual(@as(u32, 1), host.test_kept_banner_announcements);
+    try std.testing.expect(!host.banner_kept_from_prompt);
+
+    // A dismissal clears a kept message like any other.
+    try fixture.surface.requestPasteConfirm(.{ .osc_52_read = .standard }, "secret");
+    try host.setBanner(.info, "Build finished again");
+    host.invokeConfirmCancel();
+    try fixture.expectReply("\x1b]52;c;\x1b\\");
+    try host.setBanner(.none, null);
+    try std.testing.expect(host.banner_text == null and !host.banner_kept_from_prompt);
+}
+
+test "win32 a close prompt that replaces a program's prompt keeps its own words, and a kept banner is announced once" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fixture: ClipboardReplyFixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    const host = &fixture.host;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // A notice lands behind a program's read prompt; the window's close
+    // prompt (the user's own) replaces it before the banner paints.
+    try fixture.surface.requestPasteConfirm(.{ .osc_52_read = .standard }, "secret");
+    try host.setBanner(.info, "Build finished");
+    host.askBeforeClosing(.window, 2, testConfirmAccept, @ptrCast(host));
+    try fixture.expectSilent(); // The displaced read ends silently.
+    const payload = host.confirm_payload orelse return error.TestExpectedClosePrompt;
+    try std.testing.expect(!payload.program_request);
+
+    // Its body is its own close warning, uncoloured by the message, and
+    // nothing announces the message while the prompt is open.
+    const open = try overlay_view.compose(arena.allocator(), host.overlayFacts(""));
+    try std.testing.expectEqualStrings(payload.body, open.hint);
+    try std.testing.expect(std.mem.indexOf(u8, open.hint, "Build finished") == null);
+    try std.testing.expect(host.overlayBannerText() == null);
+    try std.testing.expectEqual(@as(u32, 0), host.test_kept_banner_announcements);
+
+    // Cancel: the banner shows the message, and its first paint announces
+    // it, once.
+    host.invokeConfirmCancel();
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    try std.testing.expect(host.bannerShown());
+    try std.testing.expectEqual(@as(u32, 0), host.test_kept_banner_announcements);
+    host.bannerPainted();
+    host.bannerPainted();
+    try std.testing.expectEqual(@as(u32, 1), host.test_kept_banner_announcements);
+    try std.testing.expect(!host.banner_kept_from_prompt);
+}
+
+/// The overlay's edit and its two buttons under a hidden parent, so
+/// `showOverlay`, `submitOverlay` and the palette's keystroke sync run in
+/// full on a host whose `hwnd` stays null.
+const TestOverlayControls = struct {
+    parent: HWND,
+
+    fn init(host: *Host) !TestOverlayControls {
+        const parent = try createTestHostWindow();
+        errdefer _ = sys.DestroyWindow(parent);
+        host.overlay_edit_hwnd = try createTestChromeChild(parent, child_window.prompt_edit_class);
+        host.overlay_accept_hwnd = try createTestChromeChild(parent, prompt_button_class);
+        host.overlay_cancel_hwnd = try createTestChromeChild(parent, prompt_button_class);
+        return .{ .parent = parent };
+    }
+
+    /// Closes the overlay while its controls still exist, then leaves the
+    /// fixture's own close none to find.
+    fn deinit(self: TestOverlayControls, host: *Host) void {
+        host.hideOverlay();
+        host.overlay_edit_hwnd = null;
+        host.overlay_accept_hwnd = null;
+        host.overlay_cancel_hwnd = null;
+        freeOverlayTestCaches(host);
+        _ = sys.DestroyWindow(self.parent);
+    }
+};
+
+/// A message lands behind a program's read prompt, which the next overlay
+/// closes on its way in (`hideOverlay`, as `promptTitle` and the palette's
+/// open do): the read ends silently and the message stays kept,
+/// unannounced. The message is a notice, or a reload's config problems,
+/// which only the user's close acknowledges (`setBanner`).
+fn keepBannerBehindProgramPrompt(fixture: *ClipboardReplyFixture, message: enum { notice, config_problems }) !void {
+    const host = &fixture.host;
+    try fixture.surface.requestPasteConfirm(.{ .osc_52_read = .standard }, "secret");
+    switch (message) {
+        .notice => try host.setBanner(.info, "Build finished"),
+        .config_problems => try host.setConfigProblemsBanner("Build finished"),
+    }
+    host.hideOverlay();
+    try fixture.expectSilent();
+    try std.testing.expect(host.banner_kept_from_prompt);
+    try std.testing.expectEqual(@as(u32, 0), host.test_kept_banner_announcements);
+}
+
+test "win32 a kept banner outlives a rename submitted with Enter, and is announced once" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fixture: ClipboardReplyFixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    const host = &fixture.host;
+    const controls = try TestOverlayControls.init(host);
+    defer controls.deinit(host);
+    defer if (fixture.surface.tab_title_override) |title| {
+        fixture.core_app.alloc.free(title);
+        fixture.surface.tab_title_override = null;
+    };
+
+    // Enter renames the tab, closes the rename and clears the rename's own
+    // message (`submitOverlay`). The kept message was never the rename's:
+    // it stays, unannounced, for the banner.
+    try keepBannerBehindProgramPrompt(&fixture, .notice);
+    try host.showOverlay(.tab_title, "x");
+    _ = try host.setOverlayEditText("Build");
+    try std.testing.expect(try host.submitOverlay());
+    try std.testing.expectEqualStrings("Build", fixture.surface.tab_title_override orelse "");
+    try std.testing.expectEqual(HostOverlayMode.none, host.overlay_mode);
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    try std.testing.expect(host.banner_kept_from_prompt);
+    try std.testing.expectEqual(@as(u32, 0), host.test_kept_banner_announcements);
+
+    // Its first paint announces it, once.
+    host.bannerPainted();
+    host.bannerPainted();
+    try std.testing.expectEqual(@as(u32, 1), host.test_kept_banner_announcements);
+}
+
+test "win32 a kept banner outlives a palette keystroke, out of the palette's line, and is announced once" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fixture: ClipboardReplyFixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    const host = &fixture.host;
+    const controls = try TestOverlayControls.init(host);
+    defer controls.deinit(host);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // Each keystroke clears the last query's outcome
+    // (`syncCommandPaletteBanner`). The kept message, here a reload's config
+    // problems, is no query's outcome: it stays, unannounced, out of the
+    // palette's line, and not acknowledged.
+    try keepBannerBehindProgramPrompt(&fixture, .config_problems);
+    try host.showOverlay(.command_palette, null);
+    _ = try host.setOverlayEditText("new");
+    try std.testing.expect(try host.syncCommandPaletteBanner());
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    try std.testing.expectEqualStrings("Build finished", host.config_problems_text orelse "");
+    try std.testing.expect(host.banner_kept_from_prompt);
+    const open = try overlay_view.compose(arena.allocator(), host.overlayFacts("new"));
+    try std.testing.expect(std.mem.indexOf(u8, open.feedback, "Build finished") == null);
+    try std.testing.expect(std.mem.indexOf(u8, open.hint, "Build finished") == null);
+    try std.testing.expectEqual(@as(u32, 0), host.test_kept_banner_announcements);
+
+    // Escape closes the palette; the banner's first paint announces it,
+    // once.
+    host.hideOverlay();
+    try std.testing.expectEqualStrings("Build finished", host.banner_text orelse "");
+    try std.testing.expect(host.config_problems_text != null);
+    host.bannerPainted();
+    host.bannerPainted();
+    try std.testing.expectEqual(@as(u32, 1), host.test_kept_banner_announcements);
+
+    // The user's close acknowledges it, as before.
+    try host.setBanner(.none, null);
+    try std.testing.expect(host.banner_text == null and host.config_problems_text == null);
 }
 
 test "win32 a confirm prompt puts its preview into the preview control" {
@@ -25208,6 +25697,10 @@ test "win32 a sign-out latches the session snapshot, and a Restart Manager close
 
 test "win32 a Restart Manager query agrees only when a quit would ask nothing, and never waits for a renderer lock" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
+    // The test thread is the UI thread: it owns the window the query reaches
+    // and holds the renderer lock below it.
+    const role_scope = thread_role.fixture(.ui);
+    defer role_scope.exit();
 
     var core_app: CoreApp = undefined;
     var app: App = undefined;
@@ -25280,7 +25773,7 @@ test "win32 a Restart Manager query agrees only when a quit would ask nothing, a
     // A terminal whose renderer lock is held counts as busy, and the query
     // does not wait for it: the holder can be this thread, below the sent
     // message. The lock is held here, so the core is read no further.
-    var renderer_mutex: std.Thread.Mutex = .{};
+    var renderer_mutex: rendererpkg.StateMutex = .{};
     other.core_surface.renderer_state.mutex = &renderer_mutex;
     other.core_surface.config.confirm_close_surface = .true;
     other.core_surface.child_exited = false;

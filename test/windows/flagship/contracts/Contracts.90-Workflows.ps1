@@ -85,8 +85,75 @@ if ($releaseWindowsJob -match 'FORCE_JAVASCRIPT_ACTIONS_TO_NODE24') {
 $windowsArmWorkflow = Join-Path $repoRoot '.github\workflows\windows-arm64.yml'
 $windowsArmWorkflowText = Get-Content -LiteralPath $windowsArmWorkflow -Raw
 $checksJob = Get-YamlJobText -Content $testWorkflowText -Name 'checks' -Source $testWorkflow
-# Pin the interpreter, isolated invocation, event inputs and the one Phase 0b
-# switch. Compare whole steps so extra arguments cannot override enforcement.
+
+function Test-ThreadGateWorkflowSplit {
+    param([string] $TestText, [string] $SelftestText)
+
+    if ($TestText -match '(?m)^  selftest-(?:full|appending):' -or
+        $SelftestText -notmatch '(?ms)^on:\s+workflow_dispatch:\s+pull_request:\s+paths:\s+- "ci/\*\*"\s+- "\.github/workflows/test\.yml"\s+- "\.github/workflows/thread-gate-selftest\.yml"' -or
+        $SelftestText -match '(?m)^  push:' -or
+        # No schedule until the jobs are sharded: neither finishes within a hosted job's limit (lead, 2026-11-22).
+        $SelftestText -match '(?m)^\s*(?:schedule:|- cron:)' -or
+        $SelftestText -notmatch '(?m)^  cancel-in-progress: \$\{\{ github\.event_name == ''pull_request'' \}\}\s*$' -or
+        $SelftestText -notmatch 'github\.event\.pull_request\.number \|\| github\.run_id') { return $false }
+
+    $pins = @(
+        'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+        'actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548',
+        'mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29',
+        'mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29',
+        'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+    )
+    try {
+        $job = Get-YamlJobText -Content $TestText -Name 'checks' -Source 'Test thread gate'
+        $fastStep = Get-YamlStepBlock -Content $job -Name 'Fast thread-gate self-test' -Source 'Test thread gate'
+        if ($fastStep -notmatch '(?m)^        timeout-minutes: 8\s*$' -or
+            $fastStep -notmatch 'if \(\$selected -eq ''none''\) \{ return \}' -or
+            $fastStep -notmatch 'python -I ci/selftest_jobs\.py \$paths' -or
+            $fastStep -notmatch 'python -I ci/thread_gate_smoke\.py \$work\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}') { return $false }
+
+        foreach ($mode in 'full', 'appending') {
+            $longJob = Get-YamlJobText -Content $SelftestText -Name "selftest-$mode" -Source 'Thread Gate Self-test'
+            $minutes = if ($mode -eq 'full') { 295 } else { 185 }
+            $uses = @([regex]::Matches($longJob, '(?m)^        uses: (\S+)') | ForEach-Object { $_.Groups[1].Value })
+            if (($uses -join '|') -cne ($pins -join '|') -or
+                $longJob -notmatch "(?m)^    timeout-minutes: $minutes\s*$" -or
+                $longJob -notmatch 'python -I ci/selftest_jobs\.py \$paths') { return $false }
+            $longStep = Get-YamlStepBlock -Content $longJob -Name "Run the $mode self-test" -Source 'Thread Gate Self-test'
+            if ($longStep -notmatch '(?m)^        if: steps\.select\.outputs\.enabled == ''true''\s*$' -or
+                $longStep -notmatch 'python -I ci/controls\.py @opts ') { return $false }
+        }
+    }
+    catch {
+        return $false
+    }
+    return $true
+}
+
+$selftestWorkflowText = Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\thread-gate-selftest.yml') -Raw
+if (-not (Test-ThreadGateWorkflowSplit $testWorkflowText $selftestWorkflowText)) {
+    throw 'Test must gate its fast self-test and keep both long jobs in the independent workflow with their pinned actions.'
+}
+$selftestSplitControls = @(
+    @{ TestText = $testWorkflowText + "`n  selftest-full:`n"; SelftestText = $selftestWorkflowText },
+    @{ TestText = $testWorkflowText.Replace('python -I ci/thread_gate_smoke.py', 'python ci/thread_gate_smoke.py'); SelftestText = $selftestWorkflowText },
+    @{ TestText = $testWorkflowText.Replace('timeout-minutes: 8', 'timeout-minutes: 12'); SelftestText = $selftestWorkflowText },
+    @{ TestText = $testWorkflowText; SelftestText = $selftestWorkflowText.Replace('  workflow_dispatch:', "  push: {}`n  workflow_dispatch:") },
+    @{ TestText = $testWorkflowText; SelftestText = $selftestWorkflowText.Replace('  workflow_dispatch:', "  schedule:`n    - cron: `"47 6 * * *`"`n  workflow_dispatch:") },
+    @{ TestText = $testWorkflowText; SelftestText = $selftestWorkflowText.Replace('      - ".github/workflows/thread-gate-selftest.yml"', "      - `".github/workflows/thread-gate-selftest.yml`"`n  schedule:`n    - cron: `"47 6 * * *`"") },
+    @{ TestText = $testWorkflowText; SelftestText = $selftestWorkflowText.Replace('github.event.pull_request.number', 'github.ref_name') },
+    @{ TestText = $testWorkflowText; SelftestText = $selftestWorkflowText.Replace('actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548', 'actions/setup-python@v6') },
+    @{ TestText = $testWorkflowText; SelftestText = $selftestWorkflowText.Replace('timeout-minutes: 185', 'timeout-minutes: 8') },
+    @{ TestText = $testWorkflowText; SelftestText = $selftestWorkflowText.Replace("if: steps.select.outputs.enabled == 'true'", 'if: always()') }
+)
+foreach ($mutation in $selftestSplitControls) {
+    if (Test-ThreadGateWorkflowSplit @mutation) { throw 'The thread gate workflow split contract accepted a mutation.' }
+}
+Write-Host "Thread gate workflow split: $($selftestSplitControls.Count)/$($selftestSplitControls.Count) mutations rejected"
+
+# Pin the interpreter, isolated invocation, event inputs and the Win32 lint's
+# enforce mode, which the Phase 0b switch (#753) set. Compare whole steps so
+# extra arguments cannot override enforcement.
 function Test-MigrationLintSteps {
     param([Parameter(Mandatory)] [string] $JobText)
     $python = Get-YamlStepBlock -Content $JobText -Name 'Setup Python' -Source 'migration lints'
@@ -118,19 +185,16 @@ function Test-MigrationLintSteps {
           LINT_BASE: ${{ github.event.pull_request.base.sha }}
           LINT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           LINT_BEFORE: ${{ github.event.before }}
-        run: python -I ci/run_lints.py --win32-mode report
+        run: python -I ci/run_lints.py --win32-mode enforce
 '@
-    # A separate activation PR just before Phase 0b flips this one token.
-    return $activeLines -ceq $expectedLints.TrimEnd() -or
-        $activeLines -ceq $expectedLints.Replace('--win32-mode report', '--win32-mode enforce').TrimEnd()
+    # The Phase 0b switch (#753) made the lint blocking: report mode, which only prints its findings, is a weakening.
+    return $activeLines -ceq $expectedLints.TrimEnd()
 }
 if (-not (Test-MigrationLintSteps -JobText $checksJob)) {
-    throw 'Migration lints must pin Python 3.13, use isolated mode and exact event inputs, and retain the Phase 0b switch.'
+    throw 'Migration lints must pin Python 3.13, use isolated mode and exact event inputs, and enforce the Win32 lint.'
 }
 function Assert-MigrationLintMutations {
     param([Parameter(Mandatory)] [string] $JobText)
-    $selectedMode = [regex]::Match($JobText, '--win32-mode (report|enforce)').Groups[1].Value
-    if (-not $selectedMode) { throw 'Migration lint mode was not found.' }
     $pythonStep = Get-YamlStepBlock -Content $JobText -Name 'Setup Python' -Source 'migration lint controls'
     $lintStep = Get-YamlStepBlock -Content $JobText -Name 'Migration diff lints' -Source 'migration lint controls'
     $mutations = @(
@@ -141,7 +205,8 @@ function Assert-MigrationLintMutations {
         $JobText.Replace('LINT_BASE: ${{ github.event.pull_request.base.sha }}', 'LINT_BASE: ${{ github.sha }}'),
         $JobText.Replace('LINT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}', 'LINT_HEAD: main'),
         $JobText.Replace('LINT_BEFORE: ${{ github.event.before }}', 'LINT_BEFORE: main'),
-        $JobText.Replace("--win32-mode $selectedMode", "--win32-mode $selectedMode --win32-mode $selectedMode"),
+        $JobText.Replace('--win32-mode enforce', '--win32-mode enforce --win32-mode enforce'),
+        $JobText.Replace('--win32-mode enforce', '--win32-mode report'),
         $JobText.Replace($pythonStep, '').Replace($lintStep, $lintStep + $pythonStep)
     )
     foreach ($mutation in $mutations) {
@@ -151,13 +216,8 @@ function Assert-MigrationLintMutations {
     }
     return $mutations.Count
 }
-$lintMutationCount = 0
-foreach ($migrationMode in @('report', 'enforce')) {
-    $migrationVariant = [regex]::Replace($checksJob, '--win32-mode (report|enforce)', "--win32-mode $migrationMode")
-    if (-not (Test-MigrationLintSteps -JobText $migrationVariant)) { throw 'Migration lint switch position failed its contract.' }
-    $lintMutationCount += Assert-MigrationLintMutations -JobText $migrationVariant
-}
-Write-Host "Migration lint workflow: $lintMutationCount/$lintMutationCount weakening mutations rejected (report and enforce)"
+$lintMutationCount = Assert-MigrationLintMutations -JobText $checksJob
+Write-Host "Migration lint workflow: $lintMutationCount/$lintMutationCount weakening mutations rejected (enforce; report is one of them)"
 foreach ($controlCase in @(
         @{ Name = 'Harness provenance and state controls (PowerShell 7)'; Shell = 'pwsh' },
         @{ Name = 'Harness provenance and state controls (Windows PowerShell 5.1)'; Shell = 'powershell' }
@@ -216,6 +276,9 @@ foreach ($coverage in @(
                 'Setup Python',
                 'Migration lint controls',
                 'Migration diff lints',
+                'Armed renderer-state thread gate',
+                'Thread role source checks',
+                'Fast thread-gate self-test',
                 'PowerShell shell integration tests (PowerShell 7)',
                 'PowerShell shell integration tests (Windows PowerShell 5.1)',
                 'Harness provenance and state controls (PowerShell 7)',
@@ -443,8 +506,105 @@ $releaseTests = Get-YamlStepBlock -Content $releaseWindowsJob -Name 'Run full te
 if ($releaseTests -notmatch '-Dcustom-shaders=true --summary all') {
     throw 'Release tests must use shipped shader support and report the test count.'
 }
-if ($releaseWindowsJob -notmatch 'choco install innosetup --version=6\.7\.1 --no-progress -y') {
-    throw 'The installer compiler version must remain pinned.'
+. (Join-Path $repoRoot 'scripts/windows-package-notices.ps1')
+function Assert-InnoSetupSourceTags {
+    param([string] $Text, [string] $Version)
+
+    $expectedTag = 'is-' + $Version.Replace('.', '_')
+    $tags = [regex]::Matches($Text, 'is-[0-9]+_[0-9]+_[0-9]+')
+    if ($tags.Count -eq 0 -or @($tags | Where-Object Value -CNE $expectedTag).Count -ne 0) {
+        throw 'The Inno Setup source tags must match the release pin.'
+    }
+}
+
+function Assert-InnoSetupNoticePin {
+    param([string] $WorkflowText, [string] $NoticesText)
+
+    $expectedVersion = Get-ReleaseInnoSetupVersion -WorkflowText $WorkflowText
+    $headings = [regex]::Matches(
+        $NoticesText,
+        '(?m)^={79}\r?\n33\. Inno Setup (?<version>[0-9]+\.[0-9]+\.[0-9]+) and Setup runtime components\r?\n={79}\r?$'
+    )
+    if ($headings.Count -ne 1 -or $headings[0].Groups['version'].Value -cne $expectedVersion) {
+        throw 'Entry 33 must name the Inno Setup version pinned in the release workflow.'
+    }
+    Assert-InnoSetupSourceTags -Text $NoticesText -Version $expectedVersion
+}
+$innoNoticesText = Get-Content -LiteralPath (Join-Path $repoRoot 'dist/windows/THIRD-PARTY-NOTICES.txt') -Raw
+Assert-InnoSetupNoticePin -WorkflowText $releaseWindowsJob -NoticesText $innoNoticesText
+
+$innoPin = Get-ReleaseInnoSetupVersion -WorkflowText $releaseWindowsJob
+$changedInnoPin = if ($innoPin -ceq '0.0.1') { '0.0.2' } else { '0.0.1' }
+$changedInnoWorkflow = $releaseWindowsJob.Replace("innosetup --version=$innoPin ", "innosetup --version=$changedInnoPin ")
+$staleTag = 'is-' + $changedInnoPin.Replace('.', '_')
+$staleInnoLink = [regex]::new('is-[0-9]+_[0-9]+_[0-9]+').Replace($innoNoticesText, $staleTag, 1)
+foreach ($mutation in @(
+    @{
+        Workflow = $changedInnoWorkflow
+        Notices = $innoNoticesText
+        Failure = 'Entry 33 must name the Inno Setup version pinned in the release workflow.'
+    },
+    @{
+        Workflow = $releaseWindowsJob
+        Notices = $staleInnoLink
+        Failure = 'The Inno Setup source tags must match the release pin.'
+    }
+)) {
+    try {
+        Assert-InnoSetupNoticePin -WorkflowText $mutation.Workflow -NoticesText $mutation.Notices
+        throw "Inno Setup notice pin control accepted a mutation: $($mutation.Failure)"
+    }
+    catch {
+        if ($_.Exception.Message -cne $mutation.Failure) { throw }
+    }
+}
+
+function Test-InnoSetupReleaseStep {
+    param([string] $Step)
+
+    $run = [regex]::Match($Step, '(?ms)^ {8}run: >\r?\n(?<script>(?: {10}[^\r\n]+\r?(?:\n|$))+)')
+    $run.Success -and $run.Groups['script'].Value -cmatch '(?m)^ {10}\./scripts/build-package-windows\.ps1\r?$' -and
+        [regex]::Matches($run.Groups['script'].Value, '(?m)^ {10}-RequirePinnedInnoSetup\r?$').Count -eq 1
+}
+foreach ($name in 'Build and package x64 release artifacts', 'Build and package ARM64 release artifacts') {
+    $releaseBuildStep = Get-YamlStepBlock -Content $releaseWindowsJob -Name $name -Source $releaseWorkflow
+    if (-not (Test-InnoSetupReleaseStep -Step $releaseBuildStep)) {
+        throw 'The release packaging step must pass -RequirePinnedInnoSetup.'
+    }
+    if (Test-InnoSetupReleaseStep -Step $releaseBuildStep.Replace('-RequirePinnedInnoSetup', '')) {
+        throw 'The workflow control accepted removal of -RequirePinnedInnoSetup.'
+    }
+}
+$packagingWrapper = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/build-package-windows.ps1') -Raw
+$forward = '$packageArgs.RequirePinnedInnoSetup = $true'
+$pattern = '(?ms)if \(\$RequirePinnedInnoSetup\) \{\s*' + [regex]::Escape($forward) + '\s*\}.*?package-windows\.ps1.*?@packageArgs'
+if ($packagingWrapper -cnotmatch $pattern -or $packagingWrapper.Replace($forward, '') -cmatch $pattern) {
+    throw 'The build-package wrapper must forward -RequirePinnedInnoSetup.'
+}
+if ($armBuildStep -match '(?:^|\s)-(RequireInstaller|RequirePinnedInnoSetup|SkipInstaller)(?=[:\s]|$)') {
+    throw 'The ARM64 PR packaging step must use the default installer policy.'
+}
+
+function Test-SetupLicenseAgreement {
+    param([string] $AddendumText, [string] $InstallerText)
+
+    (Get-CanonicalTextSha256 -Text $AddendumText) -ceq '225179095826800f030b3ede384b81299ba48dd50415d0f502295a0d047f9141' -and
+        [regex]::Matches($InstallerText, '(?m)^LicenseFile=\{#OutputDir\}\\setup-license\.txt\r?$').Count -eq 1
+}
+$setupAddendumText = Get-Content -LiteralPath (Join-Path $repoRoot 'dist/windows/SETUP-RUNTIME-LICENSE.txt') -Raw
+$setupScriptText = Get-Content -LiteralPath (Join-Path $repoRoot 'dist/windows/noctty.iss') -Raw
+Assert-InnoSetupSourceTags -Text $setupAddendumText -Version $innoPin
+if (-not (Test-SetupLicenseAgreement -AddendumText $setupAddendumText -InstallerText $setupScriptText) -or
+    (Test-SetupLicenseAgreement -AddendumText ($setupAddendumText + 'changed') -InstallerText $setupScriptText) -or
+    (Test-SetupLicenseAgreement -AddendumText $setupAddendumText -InstallerText $setupScriptText.Replace('{#OutputDir}\setup-license.txt', '{#StageDir}\LICENSE'))) {
+    throw 'Setup must display the generated agreement with its approved runtime addendum.'
+}
+$setupAgreementOutput = '-OutputPath (Join-Path $stageBase "setup-license.txt")'
+$setupAgreementPattern = '(?ms)Write-InnoSetupLicense.*?-LicensePath \$licensePath.*?-AddendumPath \(Join-Path \$repoRoot "dist/windows/SETUP-RUNTIME-LICENSE\.txt"\).*?' +
+    [regex]::Escape($setupAgreementOutput) + '.*?& \$isccPath'
+if ($windowsPackagerText -cnotmatch $setupAgreementPattern -or
+    $windowsPackagerText.Replace($setupAgreementOutput, '') -cmatch $setupAgreementPattern) {
+    throw 'Windows packaging must write the displayed Setup license before invoking ISCC.'
 }
 Invoke-ContractTable -Contracts @(
     @{
@@ -2880,7 +3040,7 @@ if ($objectRoot.GetType() -ne [System.Management.Automation.PSCustomObject] -or
 $frozenSetSha256 = [ordered]@{
     '.github/workflows/test.yml#windows-interactive' = '44c05e4dac25e44cefaffa5922d191a8674dc4c349af08c18151bb3979adef70'
     '.github/workflows/test.yml#run_interactive_win11' = '8110a2478d5a88e5efbb6abeb16b4da1a44255ff7489b1f18c2e99ef8820750f'
-    '.github/workflows/release.yml' = '0d204a0cde96d60e5a38eb2294d1030c6b2cc67b8b3baeee66706a99216871d2'
+    '.github/workflows/release.yml' = '5c7910716f4e545bc7874a2097becbdc6ea64fadc6f874dbf54d5d29609e72ae'
     'test/windows/interactive-win11-job.ps1' = '8cf5b41cba40803748b193c09a9e19d42b47e5ece2e0262cd2c9f497a2cb0253'
     'test/windows/interactive-win11-validate.ps1' = 'cf24651acd8cf091201fc2f81ad1286f389543502c76124c8d2d08d97d0d4d66'
     'test/windows/flagship/Invoke-InteractiveWin11.ps1' = '189560bc3bc0f67fd26937fd31084176dafe60352703505e26eea5f39459e7ff'

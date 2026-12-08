@@ -45,6 +45,7 @@ const signedHighWord = runtime.signedHighWord;
 const std = runtime.std;
 const sys = runtime.sys;
 const themepkg = runtime.themepkg;
+const thread_role = @import("../../sync/thread_role.zig");
 const utf8PrefixLen = runtime.utf8PrefixLen;
 const wheelDeltaFromWParam = runtime.wheelDeltaFromWParam;
 const win32_input = runtime.win32_input;
@@ -63,6 +64,35 @@ const builtin = test_runtime.builtin;
 const runOnPrivateDesktop = test_runtime.runOnPrivateDesktop;
 
 const palette_action_capacity: usize = 384;
+
+/// The installed themes a test's catalog build lists in place of
+/// `themepkg.list`, which reads the user's theme folder and the resources
+/// directory: a test can rely on neither and must not read the first. Each
+/// build takes its own copy, owned as `themepkg.list`'s list is.
+pub var test_installed_themes: ?[]const themepkg.Entry = null;
+
+fn listInstalledThemes(alloc: std.mem.Allocator, arena: std.mem.Allocator) ![]themepkg.Entry {
+    if (@import("builtin").is_test) if (test_installed_themes) |themes| {
+        const copy = try alloc.alloc(themepkg.Entry, themes.len);
+        var filled: usize = 0;
+        errdefer {
+            for (copy[0..filled]) |entry| {
+                alloc.free(entry.path);
+                alloc.free(entry.name);
+            }
+            alloc.free(copy);
+        }
+        for (themes) |theme| {
+            const path = try alloc.dupe(u8, theme.path);
+            errdefer alloc.free(path);
+            copy[filled] = .{ .location = theme.location, .path = path, .name = try alloc.dupe(u8, theme.name) };
+            filled += 1;
+        }
+        return copy;
+    };
+    // Najm: reuse the list until a theme directory changes.
+    return themepkg.listCached(alloc, arena);
+}
 
 const PaletteListTransition = struct {
     relayout: bool,
@@ -398,6 +428,7 @@ fn paletteListProc(
     wParam: WPARAM,
     lParam: LPARAM,
 ) callconv(.winapi) LRESULT {
+    thread_role.assertWindowProc();
     switch (msg) {
         c.WM_ERASEBKGND => return 1,
         c.WM_PAINT => {
@@ -1653,7 +1684,7 @@ pub const HostControls = struct {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
 
-        const installed = themepkg.listCached(alloc, arena.allocator()) catch |err| {
+        const installed = listInstalledThemes(alloc, arena.allocator()) catch |err| {
             log.warn("palette theme enumeration failed err={}", .{err});
             return;
         };
@@ -2302,7 +2333,9 @@ pub const HostControls = struct {
         // Query guidance comes from the same rich catalog that owns the
         // visible rows. Clear action-outcome banners from the previous query;
         // `syncOverlayHint`/paint then render the current rich presentation.
-        try self.setBanner(.none, null);
+        // A message kept from a program's prompt is no query's outcome and
+        // stays for the banner (`clearOverlayBanner`).
+        try self.clearOverlayBanner();
         _ = try self.syncOverlayLabel();
         _ = try self.syncOverlayHint();
         _ = try self.syncOverlayButtons();

@@ -17,6 +17,7 @@ const win32_paste_protection = @import("../win32_paste_protection.zig");
 const win32_toast_activation = @import("../win32_toast_activation.zig");
 const c = @import("consts.zig");
 const sys = @import("sys.zig");
+const thread_role = @import("../../sync/thread_role.zig");
 const BOOL = windows.BOOL;
 const scanForwardedToastActivation = win32.scanForwardedToastActivation;
 
@@ -497,6 +498,17 @@ pub fn sendPerformActionIpc(
         action_text,
         0,
     );
+    defer alloc.free(request);
+    return sendAutomationAckRequest(alloc, pipe_name, elevated, request, response_timeout_ms);
+}
+
+pub fn sendToggleQuickTerminalIpc(
+    alloc: Allocator,
+    pipe_name: [:0]const u16,
+    elevated: bool,
+    response_timeout_ms: u64,
+) !bool {
+    const request = try win32_ipc.encodeToggleQuickTerminalRequest(alloc, 0);
     defer alloc.free(request);
     return sendAutomationAckRequest(alloc, pipe_name, elevated, request, response_timeout_ms);
 }
@@ -1403,6 +1415,8 @@ fn ipcServerMain(
     io_event: windows.HANDLE,
     stop_event: windows.HANDLE,
 ) void {
+    const role_scope = thread_role.enter(.{ .worker = "ipc" });
+    defer role_scope.exit();
     var security = security_arg;
     defer security.deinit();
     defer _ = windows.CloseHandle(io_event);
@@ -1554,6 +1568,10 @@ fn handleIpcClient(app: *App, pipe: win32_ipc.Pipe) !void {
             log.warn("failed to process win32 automation send-text IPC request err={}", .{err});
             try win32_ipc.writeAck(pipe, false);
         },
+        .toggle_quick_terminal_timed => handleToggleQuickTerminalIpcClient(app, pipe) catch |err| {
+            log.warn("failed to process win32 quick terminal IPC request err={}", .{err});
+            try win32_ipc.writeAck(pipe, false);
+        },
     }
 }
 
@@ -1678,6 +1696,11 @@ fn handleSendTextIpcClient(app: *App, pipe: win32_ipc.Pipe, timed: bool) !void {
         .target = payload.target,
         .text = payload.text,
     } }, payload.deadline_ms);
+}
+
+fn handleToggleQuickTerminalIpcClient(app: *App, pipe: win32_ipc.Pipe) !void {
+    const deadline_ms = try win32_ipc.decodeToggleQuickTerminalDeadline(pipe);
+    try ackAutomationCommand(app, pipe, .toggle_quick_terminal, deadline_ms);
 }
 
 /// Run an automation command and answer the client: success, the status
@@ -3142,6 +3165,27 @@ test "win32 IPC server stops promptly while a client holds a request open" {
 
 test "win32 IPC server start and stop cycles leak no handles" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const isolated = @import("../../sync/isolated.zig");
+
+    // A handle count is the whole process's, and a shard process shares it
+    // with every test that ran before this one and every thread those left:
+    // a hosted run counted 474 handles against 340 after the 50 cycles, and
+    // its rerun passed. So the cycles run in an isolated child of the test
+    // exe (sync/isolated.zig), a fresh process that runs this test alone,
+    // with no dump directory, and nothing but the cycles opens or closes a
+    // handle between the two counts. The child exits 1 when the counts
+    // differ and 4 when the cycles leak memory.
+    if (!isolated.inChild()) {
+        var child = try isolated.run(@src(), .none);
+        defer child.deinit();
+        if (child.timed_out or child.exit_code != isolated.exit_passed) {
+            std.debug.print("isolated parent: expected the handle-count child to exit successfully; exit code 0x{x} (timed out: {}), its stderr's end:\n{s}\n", .{
+                child.exit_code, child.timed_out, child.stderr[child.stderr.len -| 4000..],
+            });
+            return error.IsolatedChildFailed;
+        }
+        return;
+    }
 
     // The first cycle loads whatever the pipe and token APIs keep open for
     // the life of the process.

@@ -1510,13 +1510,11 @@ $ranLedgerProblems = [Collections.Generic.List[string]]::new()
 $ranSeed = Read-RanListLedger -Paths @((Join-Path $repoRoot 'test\windows\ran-list-approved-skips.tsv')) -Kind 'approved skips' -Problems $ranLedgerProblems
 $ranSeedCount = @($ranSeed.Values | ForEach-Object { $_ }).Count
 $ranBadFacts = @($ranSeed.Values | ForEach-Object { $_ } | ForEach-Object { $_.Requires } | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] } | Where-Object { $_ -cnotin (Get-RanListFactKeys) -and -not $_.StartsWith('build:') })
-Assert-True ($ranLedgerProblems.Count -eq 0 -and $ranSeedCount -eq 196 -and $ranBadFacts.Count -eq 0) "The seeded approved skips parse (196 entries) and name known facts only ($($ranLedgerProblems -join '; ') $($ranBadFacts -join ', '))."
+Assert-True ($ranLedgerProblems.Count -eq 0 -and $ranSeedCount -eq 200 -and $ranBadFacts.Count -eq 0) "The approved skips parse (200 entries) and name known facts only ($($ranLedgerProblems -join '; ') $($ranBadFacts -join ', '))."
 
 # --- Installer: what Setup asks Restart Manager to close --------------------
-# The native ARM64 build job compiles dist/windows/noctty.iss on a pull request
-# that touches it, with the runner image's Inno Setup (6.7.1 when measured; the
-# job skips the installer if the image has none), but a clean compile says
-# nothing about what Setup asks Restart Manager to close. This check pins that.
+# The native ARM64 PR build compiles the installer when ISCC is available.
+# This check pins what Setup asks Restart Manager to close.
 # OpenConsole.exe (the bundled ConPTY host, one per pane) is an RmUnknownApp:
 # registered, it fails every non-forced RmShutdown before noctty is asked, and
 # Setup aborts. A forced close would kill the programs running in noctty's

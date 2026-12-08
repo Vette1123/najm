@@ -2,7 +2,30 @@
   "files": [
     {
       "path": "AGENTS.md",
-      "description": "Repository-specific agent instructions: commands, running noctty safely, Win32 FFI, fork-targeting rules, and the index of the Self-Correction Log area files."
+      "description": "Repository-specific agent instructions: commands, evidence rules, running noctty safely, Win32 FFI, fork-targeting rules, and pointers to the documents under docs/agents/. Size-budgeted: scripts/check-source-format.ps1 fails above 16384 bytes."
+    },
+    {
+      "path": "docs/agents/build-and-test.md",
+      "description": "Agent reference: the full build and test commands, their traps and libghostty-vt.",
+      "scope": [
+        "build.zig",
+        "build.zig.zon",
+        "src/build/**",
+        "scripts/dev-windows.cmd"
+      ]
+    },
+    {
+      "path": "docs/agents/running-noctty.md",
+      "description": "Agent reference: running noctty and its harnesses safely, and what evidence a change needs.",
+      "scope": [
+        "test/windows/**",
+        "scripts/interactive-win11*.ps1",
+        "scripts/windows-harness-history.ps1"
+      ]
+    },
+    {
+      "path": "docs/agents/log/README.md",
+      "description": "Self-Correction Log: the index of the area files by path and symbol, how to use the log and how to add an entry."
     },
     {
       "path": "docs/agents/log/conpty.md",
@@ -88,7 +111,19 @@
         "src/os/monotonic.zig",
         "build.zig.zon",
         "src/termio/Thread.zig",
-        "src/Surface.zig"
+        "src/Surface.zig",
+        "src/termio/stream_handler.zig",
+        "src/sync/state_mutex.zig",
+        "src/sync/thread_role.zig",
+        "src/sync/recorder.zig",
+        "src/sync/dump.zig",
+        "src/apprt/win32_settings.zig",
+        "src/apprt/win32/window_state.zig",
+        "src/apprt/win32/search_controls.zig",
+        "src/apprt/win32/palette_controller.zig",
+        "src/apprt/win32/test_support.zig",
+        "src/apprt/win32_terminal_accessibility.zig",
+        "src/apprt/win32_uia/widgets.zig"
       ]
     },
     {
@@ -367,11 +402,16 @@
         "src/update/**",
         "src/ghostty_vt_stub/**",
         "pkg/wuffs/**",
+        "src/terminfo/caps.zig",
+        "src/font/embedded.zig",
+        "vendor/nerd-fonts/**",
         "scripts/**",
         "dist/**",
         "test/windows/test_dll_init.c",
         "test/windows/release-promote.ps1",
         "test/windows/release-fixture-cleanup.ps1",
+        "test/windows/flagship/contracts/Contracts.81-ReleaseSigning.ps1",
+        "test/windows/flagship/contracts/Contracts.90-Workflows.ps1",
         "test/windows/flagship/contracts/Contracts.93-ConPty.ps1",
         ".github/**"
       ]
@@ -403,16 +443,31 @@
         "scripts/zig-test-stacks.ps1",
         "src/terminal/PageList.zig",
         "src/apprt/win32/test_support.zig",
+        "src/apprt/win32.zig",
+        "src/apprt/win32/app.zig",
         "src/apprt/win32/host.zig",
         "src/apprt/win32/registry.zig",
         "src/apprt/win32_compositor_native.zig",
         "src/apprt/win32/sys.zig",
+        "src/apprt/win32/gl_startup.zig",
         "scripts/check-test-skips.ps1",
         "scripts/ci-test-timing.ps1",
         "scripts/capture-test-ran-list.ps1",
         "scripts/compare-test-ran-list.ps1",
         "src/test_runner.zig",
         "src/test_shard.zig",
+        "src/main.zig",
+        "src/sync/isolated.zig",
+        "src/apprt/win32/ipc_server.zig",
+        "src/sync/symbolise.zig",
+        "src/sync/compare.zig",
+        "src/sync/state_mutex.zig",
+        "src/termio/stream_handler.zig",
+        "ci/lock-inventory-threads.tsv",
+        "ci/thread_role_points.py",
+        "ci/test_thread_role_points.py",
+        "src/termio/Thread.zig",
+        "src/Surface.zig",
         "ci/soak_judge.py",
         "ci/test_soak_judge.py",
         "ci/soak-thresholds.tsv",
