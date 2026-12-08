@@ -20,6 +20,8 @@ concurrency:
 jobs:
   selftest-full:
     name: Thread gate self-test (full)
+    # Noctty's 1A plan gate: its approved tables are Noctty's, and Najm runs none.
+    if: github.repository == 'amanthanvi/noctty'
     runs-on: windows-2022
     timeout-minutes: 295
     steps:
@@ -122,6 +124,8 @@ jobs:
 
   selftest-appending:
     name: Thread gate self-test (appending)
+    # Noctty's 1A plan gate: its approved tables are Noctty's, and Najm runs none.
+    if: github.repository == 'amanthanvi/noctty'
     runs-on: windows-2022
     timeout-minutes: 185
     steps:
