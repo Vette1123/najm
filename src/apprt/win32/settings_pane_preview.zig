@@ -38,12 +38,22 @@ pub fn previews(key: Key) bool {
     } else false;
 }
 
+/// A `Config` field's name and type: what 0.15's `std.builtin.Type.StructField`
+/// gave the save and this preview (Zig 0.17's type info lists names and types
+/// apart).
+const Field = struct {
+    name: [:0]const u8,
+    type: type,
+
+    const config = @typeInfo(Config).@"struct";
+};
+
 /// One setting as config text, every line ending in a newline. A repeatable
 /// list that is not empty starts with `<key> = `, which resets what lower
 /// layers set; an empty list's formatter already emits that reset. Save
 /// writes its lines with this too (`patchOrAppendEdits`).
 pub fn writeEntry(
-    comptime field: std.builtin.Type.StructField,
+    comptime field: Field,
     value: field.type,
     writer: *std.Io.Writer,
 ) !void {
@@ -69,11 +79,11 @@ pub fn writeLines(
     return count;
 }
 
-fn fieldOf(comptime key: Key) std.builtin.Type.StructField {
+fn fieldOf(comptime key: Key) Field {
     // Config has several hundred fields: the default quota runs out.
     @setEvalBranchQuota(20_000);
-    for (std.meta.fields(Config)) |field| {
-        if (std.mem.eql(u8, field.name, @tagName(key))) return field;
+    for (Field.config.field_names, Field.config.field_types) |name, T| {
+        if (std.mem.eql(u8, name, @tagName(key))) return .{ .name = name, .type = T };
     }
     @compileError("no Config field for " ++ @tagName(key));
 }
@@ -128,12 +138,12 @@ test "settings pane preview writes only the previewed keys a draft changed" {
     try std.testing.expectEqualStrings("", none.written());
 
     pending.@"font-size" = 17;
-    pending.@"scrollback-limit" = 1234; // not previewed in panes
+    pending.@"mouse-hide-while-typing" = !original.@"mouse-hide-while-typing"; // not previewed in panes
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try std.testing.expectEqual(@as(usize, 1), try writeLines(&original, &pending, &out.writer));
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "font-size = 17") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "scrollback-limit") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "mouse-hide-while-typing") == null);
 }
 
 test "settings pane preview lines give the finalized config Save would" {
@@ -159,7 +169,7 @@ test "settings pane preview lines give the finalized config Save would" {
     try std.testing.expectEqual(@as(usize, 1), preview.@"font-family".count());
     // `finalize` gives the other styles the family, as a saved one does.
     try std.testing.expectEqual(@as(usize, 1), preview.@"font-family-bold".count());
-    try std.testing.expect(!original.changed(&preview, .@"scrollback-limit"));
+    try std.testing.expect(!original.changed(&preview, .@"mouse-hide-while-typing"));
 }
 
 test "settings pane preview previews how terminal text looks, not what starts" {
@@ -167,6 +177,6 @@ test "settings pane preview previews how terminal text looks, not what starts" {
     try std.testing.expect(previews(.theme));
     try std.testing.expect(previews(.@"font-family"));
     try std.testing.expect(!previews(.command));
-    try std.testing.expect(!previews(.@"scrollback-limit"));
+    try std.testing.expect(!previews(.@"mouse-hide-while-typing"));
     try std.testing.expect(!previews(.@"background-opacity"));
 }

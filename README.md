@@ -171,7 +171,7 @@ The copy of Cascadia Code that ships with Windows has no Arabic. Install the cur
 
 ## Build from source
 
-You need Zig 0.15.2, Visual Studio 2022 (or Build Tools) with the MSVC toolchain, and Git for
+You need Zig 0.17.1, Visual Studio 2022 (or Build Tools) with the MSVC toolchain, and Git for
 Windows.
 
 ```powershell

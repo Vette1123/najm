@@ -102,9 +102,12 @@ not an adaptation to record.
   history. At the stone `mem.canReclaim` is false on Windows, so
   `PageList.compress` returns `.unsupported` and a release build never
   compresses; the test suite does (`builtin.is_test`). Windows reclaim
-  (upstream `60b43068c`) comes after the stone, and the fork's UIA and
-  session readers move to `pagePreservingState()` with it; the search
-  window's reads move at the merge itself (the last item below).
+  (upstream `60b43068c`, in v1.4.0) comes after the stone, so from the
+  1B merge a release build compresses on Windows too, and the fork's UIA,
+  session and local undo readers read through `pagePreservingState()`
+  (the 2026-11-27 READ-PRESERVED-01 and READ-PRESERVED-02 entries in
+  docs/agents/log/terminal-core.md); the search window's reads moved at
+  the stone merge itself (the last item below).
 - The page owner is `node.owned`, never the page's size: upstream's
   `compact` puts a page at or below `std_size` on the heap, and returning
   such a page to the pool corrupts it. The merge takes upstream's `compact`
@@ -391,6 +394,11 @@ same change from both sides.
    commit, or its verified equivalent, and that commit is an ancestor of the
    revision being merged. Otherwise the entry says "fork behaviour removed",
    with a reason, or the hunk is restored.
+7. **A port beside its original.** A clean hunk can bring upstream's original
+   in beside the fork's port of it, both doing the work, where a review of
+   what the merge dropped cannot see it: after the merge, read each such port's
+   places and check that only one form does the work (the 2026-11-29
+   PORT-BESIDE-ORIGINAL-01 entry in `docs/agents/log/conpty.md`).
 
 ## What the tree may hold after a merge
 
@@ -534,6 +542,12 @@ The landing:
    gated tip, and confirm no other open pull request could merge while the
    hold is down. Leaving out `--admin` only refuses on the client side, so
    this reading is the real check.
+   - `gh pr merge` refuses a draft. If the pull request is a draft, mark it
+     ready with the hold still on
+     (`gh pr ready <PR> --repo amanthanvi/noctty`). Then read its head back
+     as the gated tip, and the pull request as no longer a draft
+     (`gh pr view <PR> --repo amanthanvi/noctty --json headRefOid,isDraft`),
+     before step 3.
 3. Disable the hold, merge, and re-enable the hold at once, with nothing else
    merged while it is down (the stepping stone's was down for six seconds).
    Merge the pull request as a merge commit pinned to the gated tip, never with
@@ -594,6 +608,79 @@ touches.
 The stepping stone landed this way as `f739b4c7b` (#748): its first parent is
 `358ce0f6a`, and its tree equals the gated tip `f0a5dc507`'s.
 
+**Changes that must be in the prerelease.** The hold has one exception above:
+a fix for a failure that reproduces at the merge SHA. A change that the
+landing review finds must ship in the prerelease (a pre-tag change) takes the
+route below instead. The maintainer opens it, once per landing:
+
+1. The landing merge goes first. It lands by the steps above, all four of
+   step 4's checks pass, and the Test run on the merge SHA is green before
+   any pre-tag change reaches `main`.
+2. Each pre-tag change is its own pull request against `main`. Before the
+   window opens, each is ready for review, green on hosted CI at its head,
+   and reviewed. A change that touches the renderer, termio, a lock or a
+   thread gets a separate review of that part first.
+3. **The trial.** Fix the order the changes merge in, so that each merges
+   cleanly onto the ones before it, and build any change that would
+   conflict on the head of the one before it. Before the window, merge them
+   locally in that order onto `main`'s head, each with the method it will
+   be merged with (`--merge`). Each must merge cleanly, and every gate the
+   changes add must pass on the result. Record the result's tree. If any
+   change's head moves, run the trial again.
+4. **One window.** With the hold still on, make step 2's reading for every
+   open pull request against `main` and against the branch the merge was
+   made on, not only the pre-tag changes. Also read the CI ruleset's
+   required status checks as not strict
+   (`strict_required_status_checks_policy` false): each change's checks on
+   its own head must stay valid while `main` moves under it. The
+   maintainer then disables the hold once. The changes merge one after
+   another, in the trial's order, each pinned to its reviewed head and
+   never with `--admin`:
+   `gh pr merge <PR> --repo amanthanvi/noctty --merge --match-head-commit <its head>`.
+   The hold is re-enabled at once and read back as active.
+   - If a merge fails inside the window, re-enable the hold at once and read
+     it back as active. The changes not yet merged wait for a window the
+     maintainer opens; its trial merges onto `main`'s head as it stands
+     then.
+   - A head that only some of the changes reached is not a tag candidate.
+5. **The read-back.** After every hold read-back, in every window, fetch
+   and read `origin/main`. At the final pre-tag head:
+   - `git log --first-parent <landing merge>..<final head>` holds the
+     changes' merge commits in window order, plus the one fix below if it
+     was used, and nothing else;
+   - each merge's second parent is the head it was pinned to;
+   - `git rev-parse <final head>^{tree}` equals the trial's tree.
+6. **Evidence at the final head.** The tag and `release.yml` read this SHA,
+   so it gets:
+   - a new full Test run (the dispatch above), with its portable smoke
+     artifact;
+   - the test ran-list compare (`scripts/compare-test-ran-list.ps1`) with
+     the in-repo approvals list (`test/windows/ran-list-approved-skips.tsv`)
+     as its only approvals input, with that file's SHA-256 recorded;
+   - the full suite in ReleaseSafe (`-Dtest-optimize=safe`), its
+     pass count read;
+   - `git diff <landing merge> <final head> --stat` equal to the union of
+     the changes' files (and the fix's, if used).
+
+   Record all four in the drift report. Measurements made at the gated tip
+   (soak, working set, throughput) and its hidden-desktop harness runs are
+   not repeated. The drift report says what the released executable differs
+   from the soaked one by, read from what `noctty.exe` builds from, not
+   from which files the changes touch.
+7. **A failure at the final head.** Item 6's checks have the one-new-run
+   budget above, and the same rule for a job with no verdict or a failure
+   outside the tree. A failure that reproduces gets one fix pull request,
+   reviewed under item 2's rule, which merges in another single window by
+   items 3 to 5. Item 6 then runs again at the new head, and nothing else
+   repeats. The fix's file delta goes into the drift report; if it changes
+   what `noctty.exe` builds from, the report's difference from the soaked
+   executable changes with it. A second failure that reproduces goes to the
+   maintainer.
+
+The hold is deleted once the prerelease is published from the final head.
+Follow-ups that the review did not make tag blockers are filed after that,
+as ordinary pull requests, and listed in the drift report.
+
 **Rollback.** Never `git revert -m 1` a landed upstream merge without a
 written plan to revert that revert before the next upstream merge. Git still
 counts the reverted merge's commits as merged, so the next merge would leave
@@ -611,11 +698,15 @@ report.
 Public tags remain plain semantic versions. `major.minor` tracks the upstream
 Ghostty line, while `patch` is fork-owned beginning at `100`: `1.3.100`,
 `1.3.101`, and so on. The exact upstream base does not appear in the public
-tag. The current base is the stepping stone `74d0c72fd` from 2026-07-20,
-landed on `main` by the merge commit `f739b4c7b` (#748); its dated drift report
-is `plans/stone-1a/drift-report.md`. The stone is still post-`v1.3.1` upstream
-main, represented as `1.3.2-dev`, not a released upstream tag, so
-`upstreamBaseVersion` stays `1.3.2`. The previous base was `ba398dfff` from
+tag. The current base is upstream's `v1.4.0` release (`83fb95624`, tagged
+2026-10-27), a released upstream tag, so `upstreamBaseVersion` is `1.4.0`
+and the fork's releases on it are `1.4.100` and later. Its landing merge
+commit and dated drift report are recorded here when the merge lands. The
+previous base was the stepping stone `74d0c72fd` from 2026-07-20, landed on
+`main` by the merge commit `f739b4c7b` (#748), with its dated drift report
+`plans/stone-1a/drift-report.md`; the stone was post-`v1.3.1` upstream main,
+represented as `1.3.2-dev`, not a released upstream tag, so
+`upstreamBaseVersion` stayed `1.3.2`. Before it the base was `ba398dfff` from
 2026-04-05, on the same `1.3.2-dev` line.
 
 ## Validation gates
@@ -631,7 +722,7 @@ pwsh -NoProfile -File scripts/check-source-format.ps1
 
 Use `scripts/check-zig-format.ps1` rather than a bare `zig fmt --check src`.
 The tracked generated table `src/build/uucode_tables.zig` is not `zig fmt`
-clean under the pinned Zig 0.15.2, so the bare command fails on an unmodified
+clean under the pinned Zig 0.17.1, so the bare command fails on an unmodified
 checkout and cannot serve as a merge-window gate. The script formats every
 other tracked Zig source under `src/` and `pkg/` plus `build.zig`.
 

@@ -57,13 +57,13 @@ $releaseTestRunGateScriptSha256 =
 $releaseTestRunGateStepSha256 =
     'b8b815f91cec4fbc0ca015c12c901936541d1e28a11bbbb00364c30241b82e02'
 $releasePreflightStepSha256 =
-    'd3af932ec3bf2369351ac7c9d70eac3f94ee4de13110f8277e0aa8e85e992fec'
+    'df670c151c2bfc75bba3ad85039c5125a2d8a039dcaf2a7456bc18e9ba9f6072'
 $readinessPreflightStepSha256 =
-    '153aa1d2b13ac09f38ba3269bc78840e57a93c98e54b99168a5d937b8dab7989'
+    '3b5844aeba60eab87f3caa862ac7f4d470cd0bbdbefa1e407a7ee5bb9209f814'
 $releaseWorkflowSha256 =
-    '5c7910716f4e545bc7874a2097becbdc6ea64fadc6f874dbf54d5d29609e72ae'
+    '7a8baca1e8f6056678afe2f855fb1aa461251ebf24cd36f69f37af4d6937fe98'
 $readinessWorkflowSha256 =
-    '2eb792be279e5119aa2d63a44401d5bbd435af31e66e59b60fd61444439540ff'
+    'bf1577cdad936c2b73ca7e20e20c07b4e184367dc6ec48afea87b78ee08019ba'
 # Full-file pins deliberately make every workflow edit a semantic-review event,
 # including triggers, permissions, inherited job metadata, and unprotected steps.
 foreach ($workflow in @(
@@ -99,79 +99,16 @@ if (-not $releaseCheckoutWithBlock.Success -or
     )).Count -ne 1) {
     throw "Release checkout must disable persisted GitHub credentials: $releaseWorkflow"
 }
-$signingSecretMappings = [ordered] @{
-    WINDOWS_CODESIGN_PFX_BASE64 =
-        '          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}'
-    WINDOWS_CODESIGN_PFX_PASSWORD =
-        '          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}'
-}
-$signingSecretConsumerSpecs = @(
-    [pscustomobject] @{
-        Context = "$releaseWorkflow :: Release preflight"
-        StepText = $releasePreflightInvocationStep
-    }
-    [pscustomobject] @{
-        Context = "$readinessWorkflow :: Validate release configuration"
-        StepText = $readinessPreflightInvocationStep
-    }
-    [pscustomobject] @{
-        Context = "$releaseWorkflow :: Build and package x64 release artifacts"
-        StepText = $releaseX64PackageStep
-    }
-    [pscustomobject] @{
-        Context = "$releaseWorkflow :: Build and package ARM64 release artifacts"
-        StepText = $releaseArm64PackageStep
-    }
-)
-foreach ($consumer in $signingSecretConsumerSpecs) {
-    $canonicalStep = ConvertTo-CanonicalText -Text $consumer.StepText
-    $stepEnvironment = [regex]::Match(
-        $canonicalStep,
-        '(?ms)^        env:\s*\n(?<body>(?:^          .*?(?:\n|$))+)'
-    )
-    if (-not $stepEnvironment.Success) {
-        throw "Signing secret env block is missing: $($consumer.Context)"
-    }
-    foreach ($mapping in $signingSecretMappings.Values) {
-        if (@([regex]::Matches(
-            $stepEnvironment.Groups['body'].Value,
-            '(?m)^' + [regex]::Escape($mapping) + '$'
-        )).Count -ne 1) {
-            throw "Signing secret mapping is missing or redirected: $($consumer.Context)"
-        }
+# Recovery copies may exist in GitHub, but no ordinary workflow should
+# receive them or be able to turn on the old trust exception.
+foreach ($workflowFile in Get-ChildItem -LiteralPath (Join-Path $repoRoot '.github/workflows') -File -Filter '*.y*ml') {
+    if ([IO.File]::ReadAllText($workflowFile.FullName) -match 'WINDOWS_CODESIGN_(?:PFX_|TRUST_SELF_SIGNED|MIN_VALIDITY_DAYS)') {
+        throw "Legacy signing settings in a hosted workflow: $($workflowFile.Name)"
     }
 }
-foreach ($workflow in @(
-    [pscustomobject] @{
-        Context = $releaseWorkflow
-        Content = $releaseWorkflowText
-        ExpectedConsumers = 3
-    }
-    [pscustomobject] @{
-        Context = $readinessWorkflow
-        Content = $readinessWorkflowText
-        ExpectedConsumers = 1
-    }
-)) {
-    foreach ($secretName in $signingSecretMappings.Keys) {
-        $mapping = $signingSecretMappings[$secretName]
-        $mappingPattern =
-            '(?m)^' + [regex]::Escape($mapping) + '\r?$'
-        if (@([regex]::Matches(
-            $workflow.Content,
-            $mappingPattern
-        )).Count -ne $workflow.ExpectedConsumers) {
-            throw "Signing secret consumer count changed: $($workflow.Context) :: $secretName"
-        }
-        $contentWithoutExpectedMappings = [regex]::Replace(
-            $workflow.Content,
-            $mappingPattern,
-            ''
-        )
-        if ($contentWithoutExpectedMappings -match
-            [regex]::Escape($secretName)) {
-            throw "Signing secret escaped an approved consumer: $($workflow.Context) :: $secretName"
-        }
+foreach ($step in $releaseX64PackageStep, $releaseArm64PackageStep) {
+    if ($step -notmatch '(?m)^          -RequireSigning\s*$') {
+        throw 'Both release architectures must require signing.'
     }
 }
 $commonWorkflowBoundaryMutations = @(
@@ -201,7 +138,20 @@ $commonWorkflowBoundaryMutations = @(
         Replacement = '    environment: forged-release'
     }
 )
+$signingProbeWorkflow = Join-Path $repoRoot '.github/workflows/signing-probe.yml'
 $protectedWorkflowSpecs = @(
+    [pscustomobject]@{
+        Context = $signingProbeWorkflow
+        Content = Get-Content -LiteralPath $signingProbeWorkflow -Raw
+        ExpectedSha256 = '143d39fbebe489c17e4b8a9c35566660854a4e100d2532e9ad57b8cbc80a8ec0'
+        ProtectedSteps = @()
+        Mutations = @(
+            @{ Label = 'allow publishing'; Target = 'contents: read'; Replacement = 'contents: write' },
+            @{ Label = 'allow any ref'; Target = "github.ref == 'refs/heads/main'"; Replacement = 'true' },
+            @{ Label = 'automatic signing'; Target = 'workflow_dispatch:'; Replacement = 'push:' },
+            @{ Label = 'run packaging'; Target = ' -ProbeArtifactSigning'; Replacement = '' }
+        )
+    },
     [pscustomobject]@{
         Context = $releaseWorkflow
         Content = $releaseWorkflowText
@@ -344,14 +294,11 @@ $protectedStepEnvelopeSpecs = @(
                 Replacement = '          wingetcreate-token: ${{ secrets.FORGED_WINGET_TOKEN }}'
             },
             @{
-                Label = 'release PFX payload redirect'
-                Target = '          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}'
-                Replacement = '          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.FORGED_PFX_BASE64 }}'
-            },
-            @{
-                Label = 'release PFX password redirect'
-                Target = '          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}'
-                Replacement = '          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.FORGED_PFX_PASSWORD }}'
+                Label = 're-enable the rollback key'
+                Target = '        uses: ./.github/actions/release-preflight'
+                Replacement = '        uses: ./.github/actions/release-preflight' + "`n" +
+                    '        env:' + "`n" +
+                    '          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}'
             }
         )
     },
@@ -387,14 +334,11 @@ $protectedStepEnvelopeSpecs = @(
                 Replacement = '          wingetcreate-token: ${{ secrets.FORGED_WINGET_TOKEN }}'
             },
             @{
-                Label = 'readiness PFX payload redirect'
-                Target = '          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}'
-                Replacement = '          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.FORGED_PFX_BASE64 }}'
-            },
-            @{
-                Label = 'readiness PFX password redirect'
-                Target = '          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}'
-                Replacement = '          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.FORGED_PFX_PASSWORD }}'
+                Label = 're-enable the rollback key'
+                Target = '        uses: ./.github/actions/release-preflight'
+                Replacement = '        uses: ./.github/actions/release-preflight' + "`n" +
+                    '        env:' + "`n" +
+                    '          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}'
             }
         )
     }
@@ -951,7 +895,7 @@ $protectedReleaseScriptSpecs = @(
         Context = $releaseCommon
         Content = $releaseCommonText
         ExpectedSha256 =
-            'c69ba084b4bba0ee397a493e5f12459d988507b4bc756ffb71ffb627f500257b'
+            'ba5a8fd8e7229b004777a280778a63e28d1b3c0867f87366eb6427cc51380973'
         CriticalStatement =
             "    return [System.IO.Path]::GetFullPath((Join-Path `$PSScriptRoot '..'))"
     }

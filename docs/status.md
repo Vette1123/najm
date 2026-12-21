@@ -61,9 +61,9 @@ fork with scheduled merge windows; see the
   renderer draws each row in visual order. The alternate screen keeps every
   column where the program put it and still joins the letters; a row holding
   IME composition stays logical.
-- Kitty graphics protocol and inline image display. Sixel is passed through
-  by the bundled ConPTY but not decoded or drawn; see
-  [inline graphics](windows.md#inline-graphics-replies-sixel-and-memory).
+- Kitty graphics protocol, including animated inline images on OpenGL.
+  The bundled ConPTY passes Sixel through. Najm does not decode or draw it.
+  See [inline graphics](windows.md#inline-graphics-replies-sixel-and-memory).
 - Kitty keyboard protocol with press, repeat, and release events, Caps Lock
   and Num Lock state, and left/right modifier identity.
 - Shell integration for bash, zsh, fish, elvish, nushell, PowerShell, and
@@ -72,13 +72,13 @@ fork with scheduled merge windows; see the
   it loads the shipped script.
 - Live config reload via keybind (`Ctrl+Shift+,`).
 - `libghostty-vt` retained in the tree, built and tested, for Zig and C
-  consumers who build it themselves. No package ships it. From 1.3.137 the
-  portable ZIP's `ghostty-vt.dll` is a noctty placeholder, not the library:
-  it exports nothing and fails to load (`ERROR_DLL_INIT_FAILED`), and it is
-  there only because the portable updater of 1.3.125 to 1.3.136 requires the
-  file. v1.4.100 drops it; portable copies on 1.3.125 to 1.3.136 that have
-  not installed 1.3.137 or later by then update by hand
-  ([PACKAGING.md](../PACKAGING.md#library-consumers)).
+  consumers who build it themselves. No package ships it. From v1.4.100 the
+  portable ZIP carries no `ghostty-vt.dll`. From 1.3.137 until then it
+  carried a noctty placeholder under that name, not the library, which
+  exported nothing and failed to load (`ERROR_DLL_INIT_FAILED`), only because
+  the portable updater of 1.3.125 to 1.3.136 requires the file. Portable
+  copies on 1.3.125 to 1.3.136 that have not installed 1.3.137 or later
+  update by hand ([PACKAGING.md](../PACKAGING.md#library-consumers)).
 
 Win32-validated VT protocol coverage is tracked in
 [windows-vt-conformance.md](windows-vt-conformance.md).
@@ -149,7 +149,9 @@ Win32-validated VT protocol coverage is tracked in
   the way macOS Secure Keyboard Entry does.
 - Drag-and-drop of files, plain text, URLs, and HTML into a pane. Shift
   changes file/text handling, Ctrl suppresses file-path quoting, and Alt has
-  no assigned behavior.
+  no assigned behavior. WSL panes (and detected Git Bash panes) translate
+  dropped and pasted file paths to POSIX form (assuming WSL's default `/mnt`
+  automount root) and single-quote each path individually.
 - Per-pane docked scrollback search (`Ctrl+Shift+F`) with regex, case, and
   whole-word modes, result navigation, and match markers on the scrollbar.
 - Per-pane graphical scrollbars. `scrollbar = system` follows Windows'
@@ -189,7 +191,7 @@ Win32-validated VT protocol coverage is tracked in
   terminal progress reports when `progress-style` is enabled.
 - Program status ([OSC 7501](windows.md#program-status-osc-7501)): a program
   reports idle, working, done, blocked or failed, and tabs show a badge, the
-  taskbar shows progress, and `goto_attention` (no default key) jumps to the
+  taskbar button shows progress and any tab's blocked or failed status, and `goto_attention` (no default key) jumps to the
   most urgent other tab.
 - Session restore via `window-save-state`: windows, tabs, splits, profiles,
   working directories, and explicit titles come back; child processes do
@@ -276,14 +278,14 @@ Win32-validated VT protocol coverage is tracked in
   with `auto-update-feed-url`) on launch, unless a check succeeded in the
   last 24 hours, and never replaces binaries silently. A copy left open checks
   again every six hours (the 24 hour limit still applies).
-- `auto-update = download` stages only releases whose checksum metadata and
-  Authenticode signatures both verify. Portable ZIPs additionally require a
-  publisher-signed manifest covering every payload file; releases without it
-  stay on the release-page path. Installer-managed installs launch the verified
-  installer; portable installs apply a verified ZIP on the next launch and roll
-  back an unconfirmed or failed startup. Applying a staged update is always
-  user-initiated, and Install asks first when a terminal still has a running
-  program. The relaunch after an installer-managed Install was checked by
+- Both **Download** and `auto-update = download` verify the release against
+  its checksum metadata and check Authenticode signatures before staging.
+  Portable ZIPs additionally require a publisher-signed manifest covering
+  every payload file. Releases without it stay on the release-page path.
+  Setup-managed installs launch the verified installer. Portable installs
+  apply a verified ZIP on the next launch and roll back an unconfirmed or
+  failed startup. Install always asks for confirmation before closing
+  windows and sessions. The relaunch after an installer-managed Install was checked by
   unit tests and the installer compile, not on a real install. Details in
   [windows.md](windows.md#updates).
 
@@ -426,15 +428,12 @@ incrementally.
 
 ## Known caveats
 
-- Installers and the Windows binaries inside the portable ZIP are
-  Authenticode-signed with a self-signed certificate; the ZIP container
-  itself is checksummed, not signed. Windows shows no publisher identity and
-  SmartScreen warns on first run, and that warning does not fade over time;
-  see [getting-started.md](getting-started.md#about-the-smartscreen-warning)
-  and [code-signing-policy.md](code-signing-policy.md). A release path for
-  Azure Artifact Signing is in the workflow but switched off: preflight
-  refuses it until the updater learns to trust its daily-rotating
-  certificates, so no release uses it yet.
+- The release workflow uses Azure Artifact Signing for the installer,
+  portable manifest and Noctty binaries. Downloads through v1.4.102 still
+  use the self-signed certificate. The v1.4.102 updater recognizes both
+  identities. SmartScreen can warn even when Windows verifies the publisher.
+  See [how to verify a release](verify-release.md) and the
+  [code signing policy](code-signing-policy.md).
 - GitHub Issues are for reproducible bugs. For questions, feature
   discussion, and feedback, use
   [Discussions](https://github.com/amanthanvi/noctty/discussions).

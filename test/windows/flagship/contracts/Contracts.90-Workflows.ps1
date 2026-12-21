@@ -40,7 +40,7 @@ Invoke-ContractTable -Contracts @(
                     -Name 'Setup Zig' `
                     -Source "$releaseWorkflow :: windows-release")
         }
-        Pattern = '(?ms)with:\s+version: 0\.15\.2\s+.*?use-cache: false'
+        Pattern = '(?ms)with:\s+version: 0\.17\.1\s+.*?use-cache: false'
         Kind = 'Text'
         Description = 'release builds cannot restore failed Zig build caches'
     }
@@ -52,7 +52,7 @@ Invoke-ContractTable -Contracts @(
                     -Name 'Setup Zig' `
                     -Source "$testWorkflow :: windows-interactive")
         }
-        Pattern = '(?ms)with:\s+version: 0\.15\.2\s+.*?use-cache: false'
+        Pattern = '(?ms)with:\s+version: 0\.17\.1\s+.*?use-cache: false'
         Kind = 'Text'
         Description = 'ephemeral interactive retries cannot restore failed Zig build caches'
     }
@@ -151,16 +151,39 @@ foreach ($mutation in $selftestSplitControls) {
 }
 Write-Host "Thread gate workflow split: $($selftestSplitControls.Count)/$($selftestSplitControls.Count) mutations rejected"
 
+# A mutation for the step checks below: the named step's lines moved out of
+# the job's steps sequence into a job-level block scalar (`<Key>: |`), where no
+# step runs. A scan of the whole job text would still find its `- name:` line,
+# so each check looks a step up in the steps sequence only
+# (Get-YamlJobStepBlock).
+function Move-YamlStepToJobMetadata {
+    param(
+        [Parameter(Mandatory)] [string] $JobText,
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [string] $Key
+    )
+
+    $step = Get-YamlJobStepBlock -JobText $JobText -Name $Name -Source "moving '$Name' into job metadata"
+    $body = $step.TrimEnd([char[]]"`r`n")
+    $moved = $JobText.Replace($step, '').Replace("`n    steps:", "`n    ${Key}: |`n$body`n    steps:")
+    if ($moved -ceq $JobText -or $moved -notmatch ("(?m)^    $([regex]::Escape($Key)): \|")) { throw "Moving '$Name' into job metadata changed nothing." }
+    return $moved
+}
+
 # Pin the interpreter, isolated invocation, event inputs and the Win32 lint's
 # enforce mode, which the Phase 0b switch (#753) set. Compare whole steps so
 # extra arguments cannot override enforcement.
 function Test-MigrationLintSteps {
     param([Parameter(Mandatory)] [string] $JobText)
-    $python = Get-YamlStepBlock -Content $JobText -Name 'Setup Python' -Source 'migration lints'
-    $controls = Get-YamlStepBlock -Content $JobText -Name 'Migration lint controls' -Source 'migration lints'
-    $lints = Get-YamlStepBlock -Content $JobText -Name 'Migration diff lints' -Source 'migration lints'
-    if ($JobText.IndexOf($python) -ge $JobText.IndexOf($controls) -or
-        $JobText.IndexOf($controls) -ge $JobText.IndexOf($lints)) { return $false }
+    try {
+        $steps = Get-YamlJobStepsText -JobText $JobText -Source 'migration lints'
+        $python = Get-YamlStepBlock -Content $steps -Name 'Setup Python' -Source 'migration lints'
+        $controls = Get-YamlStepBlock -Content $steps -Name 'Migration lint controls' -Source 'migration lints'
+        $lints = Get-YamlStepBlock -Content $steps -Name 'Migration diff lints' -Source 'migration lints'
+    }
+    catch { return $false }
+    if ($steps.IndexOf($python, [StringComparison]::Ordinal) -ge $steps.IndexOf($controls, [StringComparison]::Ordinal) -or
+        $steps.IndexOf($controls, [StringComparison]::Ordinal) -ge $steps.IndexOf($lints, [StringComparison]::Ordinal)) { return $false }
     $activeLines = @($python -split '\r?\n' | Where-Object { $_.Trim() -and $_ -notmatch '^\s*#' }) -join "`n"
     $expectedPython = @'
       - name: Setup Python
@@ -195,8 +218,8 @@ if (-not (Test-MigrationLintSteps -JobText $checksJob)) {
 }
 function Assert-MigrationLintMutations {
     param([Parameter(Mandatory)] [string] $JobText)
-    $pythonStep = Get-YamlStepBlock -Content $JobText -Name 'Setup Python' -Source 'migration lint controls'
-    $lintStep = Get-YamlStepBlock -Content $JobText -Name 'Migration diff lints' -Source 'migration lint controls'
+    $pythonStep = Get-YamlJobStepBlock -JobText $JobText -Name 'Setup Python' -Source 'migration lint controls'
+    $lintStep = Get-YamlJobStepBlock -JobText $JobText -Name 'Migration diff lints' -Source 'migration lint controls'
     $mutations = @(
         $JobText.Replace('python -I ci/test_lints.py', 'python ci/test_lints.py'),
         $JobText.Replace('python -I ci/run_lints.py', 'python ci/run_lints.py'),
@@ -209,6 +232,9 @@ function Assert-MigrationLintMutations {
         $JobText.Replace('--win32-mode enforce', '--win32-mode report'),
         $JobText.Replace($pythonStep, '').Replace($lintStep, $lintStep + $pythonStep)
     )
+    foreach ($key in @('concurrency', 'env')) {
+        $mutations += Move-YamlStepToJobMetadata -JobText $JobText -Name 'Setup Python' -Key $key
+    }
     foreach ($mutation in $mutations) {
         if ($mutation -ceq $JobText -or (Test-MigrationLintSteps -JobText $mutation)) {
             throw 'Migration lint workflow accepted a weakening mutation.'
@@ -254,6 +280,19 @@ $libVtStep = Get-YamlStepBlock -Content $libVtJob -Name 'Run libghostty-vt and C
 if ($libVtStep -notmatch 'run: zig build test-lib-vt -Demit-lib-vt=true --summary all') {
     throw 'CI must run the separate libghostty-vt graph and report its test count.'
 }
+# ZIG017-RUN-ENV-01: CI configures with a sentinel variable and fails if the
+# build cache holds it (the end-to-end half of Contracts.21).
+$sentinelStep = Get-YamlStepBlock -Content $libVtJob -Name 'The build configuration holds no environment copy' -Source $testWorkflow
+if ($sentinelStep -notmatch '(?m)^        run: \./scripts/check-configure-environment\.ps1\s*$') {
+    throw 'CI must check that a configure writes no environment copy into the build cache.'
+}
+# PLAN decision 15: the kept examples build on Windows (upstream's
+# build-examples-cmake-windows, with the Zig examples).
+$examplesJob = Get-YamlJobText -Content $testWorkflowText -Name 'windows-examples' -Source $testWorkflow
+$examplesStep = Get-YamlStepBlock -Content $examplesJob -Name 'Build the libghostty-vt examples' -Source $testWorkflow
+if ($examplesStep -notmatch '(?m)^        run: \./scripts/build-examples-windows\.ps1\s*$') {
+    throw 'CI must build the libghostty-vt examples on Windows.'
+}
 # Required coverage must execute and propagate failures at both YAML levels.
 # The experimental ConPTY job is intentionally excluded from this contract.
 function Test-MandatoryWorkflowCoverage {
@@ -264,7 +303,7 @@ function Test-MandatoryWorkflowCoverage {
 
     if ($JobText -match '(?m)^    [''"]?(?:if|continue-on-error)[''"]?[ \t]*:') { return $false }
     foreach ($name in $StepNames) {
-        $step = Get-YamlStepBlock -Content $JobText -Name $name -Source 'required coverage'
+        try { $step = Get-YamlJobStepBlock -JobText $JobText -Name $name -Source 'required coverage' } catch { return $false }
         if ($step -match '(?m)^        [''"]?(?:if|continue-on-error)[''"]?[ \t]*:') { return $false }
     }
     return $true
@@ -301,6 +340,10 @@ foreach ($coverage in @(
         $mutations = @($coverage.Job.Replace('    steps:', "    $setting`n    steps:"))
         foreach ($name in $coverage.Steps) {
             $mutations += $coverage.Job.Replace("      - name: $name", "      - name: $name`n        $setting")
+            # Once per step, not per setting: its lines moved into job metadata.
+            if ($setting -ceq 'if: false') {
+                foreach ($key in @('concurrency', 'env')) { $mutations += Move-YamlStepToJobMetadata -JobText $coverage.Job -Name $name -Key $key }
+            }
         }
         foreach ($mutation in $mutations) {
             if (Test-MandatoryWorkflowCoverage -JobText $mutation -StepNames $coverage.Steps) {
@@ -311,18 +354,34 @@ foreach ($coverage in @(
     }
 }
 Write-Host "Required workflow coverage: $coverageMutationCount/$coverageMutationCount disabling mutations rejected"
-$conptyJob = Get-YamlJobText -Content $testWorkflowText -Name 'windows-conpty-probes' -Source $testWorkflow
-$conptyStep = Get-YamlStepBlock -Content $conptyJob -Name 'Run opt-in ConPTY transport and key input probes' -Source $testWorkflow
-if ($conptyJob -notmatch '(?m)^    continue-on-error: true\s*$' -or
-    $conptyJob -notmatch '(?m)^    timeout-minutes: 20\s*$' -or
-    $conptyStep -notmatch '(?m)^        timeout-minutes: 15\s*$' -or
-    $conptyStep -notmatch '-Dtest-filter=ConPTY --summary all') {
-    throw 'Experimental ConPTY coverage must be optional, bounded, and retain the child dispatch test.'
+$conptyProbeStepName = 'Run opt-in ConPTY transport and key input probes'
+$conptyProbeVariables = @('NOCTTY_RUN_CONPTY_TRANSPORT_TEST', 'NOCTTY_CONPTY_TRANSPORT_PROBE', 'NOCTTY_CONPTY_KEY_INPUT_PROBE')
+function Test-ConptyProbeJob {
+    param([Parameter(Mandatory)] [string] $JobText)
+
+    try { $step = Get-YamlJobStepBlock -JobText $JobText -Name $conptyProbeStepName -Source 'opt-in ConPTY probes' }
+    catch { return $false }
+    if ($JobText -notmatch '(?m)^    continue-on-error: true\s*$' -or
+        $JobText -notmatch '(?m)^    timeout-minutes: 20\s*$' -or
+        $step -notmatch '(?m)^        timeout-minutes: 15\s*$' -or
+        $step -notmatch '-Dtest-filter=ConPTY --summary all') { return $false }
+    foreach ($probeVariable in $conptyProbeVariables) {
+        if ($step -notmatch ($probeVariable + ': (?<quote>[''"])1\k<quote>')) { return $false }
+    }
+    return $true
 }
-foreach ($probeVariable in @('NOCTTY_RUN_CONPTY_TRANSPORT_TEST', 'NOCTTY_CONPTY_TRANSPORT_PROBE', 'NOCTTY_CONPTY_KEY_INPUT_PROBE')) {
-    if ($conptyStep -notmatch ($probeVariable + ': (?<quote>[''"])1\k<quote>')) { throw "Missing scoped probe variable: $probeVariable" }
+$conptyJob = Get-YamlJobText -Content $testWorkflowText -Name 'windows-conpty-probes' -Source $testWorkflow
+if (-not (Test-ConptyProbeJob -JobText $conptyJob)) {
+    throw 'Experimental ConPTY coverage must be optional, bounded, and run the child dispatch test with its scoped probe variables.'
+}
+foreach ($probeVariable in $conptyProbeVariables) {
     if ($testWorkflowText.Replace($conptyJob, '') -match $probeVariable) { throw 'ConPTY probe variables must stay out of the required Windows jobs.' }
 }
+foreach ($key in @('concurrency', 'env')) {
+    $moved = Move-YamlStepToJobMetadata -JobText $conptyJob -Name $conptyProbeStepName -Key $key
+    if (Test-ConptyProbeJob -JobText $moved) { throw "Experimental ConPTY coverage accepted a probe step moved into job-level '$key'." }
+}
+Write-Host 'Experimental ConPTY probes: 2/2 misplaced-step mutations rejected'
 
 # The compiled jobs are filtered by path. A filter may skip a job, never weaken
 # it: the only job-level condition is the changes flag, nothing may ignore a
@@ -339,7 +398,7 @@ function Test-FilteredJobCoverage {
     if ($JobText -notmatch ("(?m)^    if: needs\.changes\.outputs\.$Flag == 'true'\s*$")) { return $false }
     if ($JobText -match '(?m)^    [''"]?continue-on-error[''"]?[ \t]*:') { return $false }
     foreach ($name in $StepNames) {
-        $step = Get-YamlStepBlock -Content $JobText -Name $name -Source 'filtered job coverage'
+        try { $step = Get-YamlJobStepBlock -JobText $JobText -Name $name -Source 'filtered job coverage' } catch { return $false }
         if ($step -match '(?m)^        [''"]?(?:if|continue-on-error)[''"]?[ \t]*:') { return $false }
     }
     return $true
@@ -347,10 +406,11 @@ function Test-FilteredJobCoverage {
 $filteredJobs = @(
     @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'tests'; Flag = 'tests'; Steps = @('Zig formatting', 'Full Zig test suite', 'Native Win32 compositor tests') }
     @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'bench'; Flag = 'bench'; Steps = @('Headless benchmark regression gates') }
-    @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'build'; Flag = 'build'; Steps = @('Build executable', 'Verify default source-build shader mode', 'Verify source build stages the pinned ConPTY', 'Build without D3D11 beta') }
+    @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'build'; Flag = 'build'; Steps = @('Build executable', 'Build ConPTY host spike', 'Verify default source-build shader mode', 'Verify source build stages the pinned ConPTY', 'Build without D3D11 beta') }
     @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'renderer-smoke'; Flag = 'renderer_smoke'; Steps = @('Build D3D11 lifecycle smoke tools', 'Hidden-desktop x64 WARP lifecycle smoke') }
     @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'cross-arm64'; Flag = 'cross_arm64'; Steps = @('Build ARM64 executable', 'Verify ARM64 source build stages the pinned ConPTY') }
-    @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'windows-lib-vt'; Flag = 'lib_vt'; Steps = @('Run libghostty-vt and C API tests') }
+    @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'windows-lib-vt'; Flag = 'lib_vt'; Steps = @('The build configuration holds no environment copy', 'Run libghostty-vt and C API tests') }
+    @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'windows-examples'; Flag = 'lib_vt'; Steps = @('Build the libghostty-vt examples') }
     @{ Workflow = $testWorkflow; Text = $testWorkflowText; Job = 'windows-portable-smoke'; Flag = 'portable_smoke'; Steps = @('Run portable package CLI smoke') }
     @{ Workflow = $windowsArmWorkflow; Text = $windowsArmWorkflowText; Job = 'arm64-tests'; Flag = 'arm64_tests'; Steps = @('Verify native ARM64 runner', 'Run ARM64 Zig tests') }
     @{ Workflow = $windowsArmWorkflow; Text = $windowsArmWorkflowText; Job = 'arm64-build'; Flag = 'arm64_build'; Steps = @('Verify native ARM64 runner', 'Build and package ARM64 binaries', 'Run ARM64 CLI smoke', 'Build ARM64 D3D11 smoke tools', 'Hidden-desktop ARM64 WARP lifecycle smoke', 'Run packaged ARM64 CLI smoke') }
@@ -371,6 +431,7 @@ foreach ($filtered in $filteredJobs) {
         foreach ($setting in @('if: false', 'continue-on-error: true')) {
             $mutations += $jobText.Replace("      - name: $name", "      - name: $name`n        $setting")
         }
+        foreach ($key in @('concurrency', 'env')) { $mutations += Move-YamlStepToJobMetadata -JobText $jobText -Name $name -Key $key }
     }
     foreach ($mutation in $mutations) {
         if (Test-FilteredJobCoverage -JobText $mutation -Flag $filtered.Flag -StepNames $filtered.Steps) {
@@ -381,16 +442,61 @@ foreach ($filtered in $filteredJobs) {
 }
 Write-Host "Filtered job coverage: $filteredMutationCount/$filteredMutationCount weakening mutations rejected"
 
+# The build job's 'Build ConPTY host spike' step is the only build of the
+# standalone ConPTY host (src/conpty_host.zig, built only with
+# -Demit-conpty-host); the executable build before it leaves that source
+# uncompiled. The coverage above keeps the step unconditional by its name, and
+# this pins what it runs: its YAML lines, comments and blank lines aside, are
+# exactly its name and this one command, so a step that keeps the name and
+# drops, replaces or wraps the command fails. The step is looked up in the job's
+# steps sequence only, so its lines moved into job metadata fail too.
+function Test-ConptyHostBuildStep {
+    param([Parameter(Mandatory)] [string] $JobText)
+
+    try {
+        $step = Get-YamlJobStepBlock -JobText $JobText -Name 'Build ConPTY host spike' -Source 'ConPTY host build step'
+    }
+    catch { return $false }
+    $lines = @($step -split '\r?\n' | Where-Object { $_ -notmatch '\A[ \t]*(?:#.*)?\z' } | ForEach-Object { $_.TrimEnd() })
+    return $lines.Count -eq 2 -and
+        $lines[0] -ceq '      - name: Build ConPTY host spike' -and
+        $lines[1] -ceq '        run: zig build -Demit-conpty-host=true'
+}
+$conptyHostBuildJob = Get-YamlJobText -Content $testWorkflowText -Name 'build' -Source $testWorkflow
+if (-not (Test-ConptyHostBuildStep -JobText $conptyHostBuildJob)) {
+    throw "The build job's 'Build ConPTY host spike' step must run exactly 'zig build -Demit-conpty-host=true' ($testWorkflow)."
+}
+$conptyHostCommand = '        run: zig build -Demit-conpty-host=true'
+$conptyHostMutations = @(
+    @{ Name = 'the command removed'; To = '' }
+    @{ Name = 'the command replaced'; To = '        run: zig version' }
+    @{ Name = 'the option turned off'; To = '        run: zig build -Demit-conpty-host=false' }
+    @{ Name = 'the option dropped'; To = '        run: zig build' }
+    @{ Name = 'the command commented out'; To = '        run: # zig build -Demit-conpty-host=true' }
+    @{ Name = 'the failure ignored'; To = "$conptyHostCommand || exit 0" }
+    @{ Name = 'a block scalar that runs something else'; To = "        run: |`n          zig version" }
+    @{ Name = 'another working directory'; To = "        working-directory: src`n$conptyHostCommand" }
+)
+foreach ($key in @('concurrency', 'env')) {
+    $conptyHostMutations += @{ Name = "the step's lines moved into a job-level ``${key}: |`` block scalar"; Job = (Move-YamlStepToJobMetadata -JobText $conptyHostBuildJob -Name 'Build ConPTY host spike' -Key $key) }
+}
+foreach ($mutation in $conptyHostMutations) {
+    $mutant = if ($mutation.ContainsKey('Job')) { $mutation.Job } else { $conptyHostBuildJob.Replace($conptyHostCommand, $mutation.To) }
+    if ($mutant -ceq $conptyHostBuildJob) { throw "ConPTY host build step mutation '$($mutation.Name)' changed nothing." }
+    if (Test-ConptyHostBuildStep -JobText $mutant) { throw "ConPTY host build step accepted $($mutation.Name)." }
+}
+Write-Host "ConPTY host build step: command pinned; $($conptyHostMutations.Count)/$($conptyHostMutations.Count) mutations rejected"
+
 # Every Zig job restores only verified dependency packages, never build output
 # (a failed or cancelled job can save incomplete generated files).
 foreach ($zigJob in @(
-        @{ Workflow = $testWorkflow; Text = $testWorkflowText; Jobs = @('tests', 'bench', 'build', 'renderer-smoke', 'cross-arm64', 'windows-lib-vt', 'windows-conpty-probes', 'windows-portable-smoke', 'bench-trend') }
+        @{ Workflow = $testWorkflow; Text = $testWorkflowText; Jobs = @('tests', 'bench', 'build', 'renderer-smoke', 'cross-arm64', 'windows-lib-vt', 'windows-examples', 'windows-conpty-probes', 'windows-portable-smoke', 'bench-trend') }
         @{ Workflow = $windowsArmWorkflow; Text = $windowsArmWorkflowText; Jobs = @('arm64-tests', 'arm64-build') }
     )) {
     foreach ($jobName in $zigJob.Jobs) {
         $jobText = Get-YamlJobText -Content $zigJob.Text -Name $jobName -Source $zigJob.Workflow
         $setup = Get-YamlStepBlock -Content $jobText -Name 'Setup Zig' -Source "$($zigJob.Workflow) :: $jobName"
-        if ($setup -notmatch '(?ms)with:\s+version: 0\.15\.2\s+.*?use-cache: false') {
+        if ($setup -notmatch '(?ms)with:\s+version: 0\.17\.1\s+.*?use-cache: false') {
             throw "$($zigJob.Workflow) job '$jobName': Zig builds must not restore failed Zig build caches."
         }
         $cache = Get-YamlStepBlock -Content $jobText -Name 'Cache Zig dependency packages' -Source "$($zigJob.Workflow) :: $jobName"
@@ -400,14 +506,19 @@ foreach ($zigJob in @(
     }
 }
 
+$gateStepName = 'Every needed job succeeded and every skipped job was not needed'
 # The gate's own steps decide whether a skipped or failed job fails the run, so
 # neither may be conditional or ignore failure, and the validating step must
 # read the needs context it was given.
 function Test-GateJobShape {
     param([Parameter(Mandatory)] [string] $JobText)
 
-    if ($JobText -match '(?m)^        [''"]?(?:if|continue-on-error)[''"]?[ \t]*:') { return $false }
-    $step = Get-YamlStepBlock -Content $JobText -Name 'Every needed job succeeded and every skipped job was not needed' -Source 'gate job'
+    try {
+        $steps = Get-YamlJobStepsText -JobText $JobText -Source 'gate job'
+        $step = Get-YamlStepBlock -Content $steps -Name $gateStepName -Source 'gate job'
+    }
+    catch { return $false }
+    if ($steps -match '(?m)^        [''"]?(?:if|continue-on-error)[''"]?[ \t]*:') { return $false }
     return ($step -match '(?m)^          NEEDS_JSON: \$\{\{ toJSON\(needs\) \}\}\s*$') -and
         ($step -match '(?m)^        run: \./scripts/ci-gate\.ps1 -NeedsJson \$env:NEEDS_JSON -Expect \S+\s*$') -and
         ($step -match '(?m)^        shell: pwsh\s*$')
@@ -461,10 +572,16 @@ foreach ($gated in @(
         $gateJob.Replace('-NeedsJson $env:NEEDS_JSON', '-NeedsJson ''{}''')
         $gateJob.Replace('./scripts/ci-gate.ps1', './scripts/ci-gate-disabled.ps1')
     )
-    foreach ($gateMutation in $gateMutations) {
-        if (Test-GateJobShape -JobText $gateMutation) { throw "$($gated.Workflow): the gate job accepted a weakened mutation." }
+    foreach ($key in @('concurrency', 'env')) {
+        $gateMutations += Move-YamlStepToJobMetadata -JobText $gateJob -Name $gateStepName -Key $key
     }
-    $expectMatch = [regex]::Match($gateJob, '(?m)-Expect (?<list>\S+)\s*$')
+    foreach ($gateMutation in $gateMutations) {
+        if ($gateMutation -ceq $gateJob -or (Test-GateJobShape -JobText $gateMutation)) {
+            throw "$($gated.Workflow): the gate job accepted a weakened mutation."
+        }
+    }
+    $gateStep = Get-YamlJobStepBlock -JobText $gateJob -Name $gateStepName -Source $gated.Workflow
+    $expectMatch = [regex]::Match($gateStep, '(?m)-Expect (?<list>\S+)\s*$')
     if (-not $expectMatch.Success) { throw "$($gated.Workflow): the gate job has no -Expect list." }
     $expected = @{}
     foreach ($entry in ($expectMatch.Groups['list'].Value -split ',')) {
@@ -3038,9 +3155,9 @@ if ($objectRoot.GetType() -ne [System.Management.Automation.PSCustomObject] -or
 # job change, needs no re-pin (Opus on #740: the whole-file pin failed every such edit), and neither does another
 # manual input beside it (Sol on #740: the pin covered the whole `workflow_dispatch` block).
 $frozenSetSha256 = [ordered]@{
-    '.github/workflows/test.yml#windows-interactive' = '44c05e4dac25e44cefaffa5922d191a8674dc4c349af08c18151bb3979adef70'
+    '.github/workflows/test.yml#windows-interactive' = '58e386fb04f90d48ea19665efda93d22812e977c8c78903555bafb67fe705c37'
     '.github/workflows/test.yml#run_interactive_win11' = '8110a2478d5a88e5efbb6abeb16b4da1a44255ff7489b1f18c2e99ef8820750f'
-    '.github/workflows/release.yml' = '5c7910716f4e545bc7874a2097becbdc6ea64fadc6f874dbf54d5d29609e72ae'
+    '.github/workflows/release.yml' = '7a8baca1e8f6056678afe2f855fb1aa461251ebf24cd36f69f37af4d6937fe98'
     'test/windows/interactive-win11-job.ps1' = '8cf5b41cba40803748b193c09a9e19d42b47e5ece2e0262cd2c9f497a2cb0253'
     'test/windows/interactive-win11-validate.ps1' = 'cf24651acd8cf091201fc2f81ad1286f389543502c76124c8d2d08d97d0d4d66'
     'test/windows/flagship/Invoke-InteractiveWin11.ps1' = '189560bc3bc0f67fd26937fd31084176dafe60352703505e26eea5f39459e7ff'
@@ -3048,7 +3165,7 @@ $frozenSetSha256 = [ordered]@{
     'scripts/release-evidence.ps1' = 'c45bdc54b959084374a47c322307274858c6708adeeabcfdf26ffb362aa1b9e6'
     'scripts/release-manifest.ps1' = 'c28c3af0a2880652ceacccad439e2a989717e6c2ee54327395bf8e231b01e3a7'
     'scripts/release-write-manifest.ps1' = '2871cce6d6a06bcae5f547726738822847a2247abd200225efe8a2c121e91e78'
-    'scripts/release-promote.ps1' = '3eef9bae7c13f4f04221a46639eeb4398e006da15c6a23ef053126a49c881d80'
+    'scripts/release-promote.ps1' = 'b3c794cfde7622e6ea2f3461e74b2b17eebe332d881ac3595fb9edb1f8ffde44'
     'scripts/check-accessibility-evidence.ps1' = '22433132e0cd0052f7ad31ba01079a8ad32dc918aa46d122041109d8f10d32e2'
 }
 # The frozen part of a file: the whole text, or for test.yml one job (Get-YamlJobText) or the one dispatch input the

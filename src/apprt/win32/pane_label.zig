@@ -171,13 +171,13 @@ test "link text shows spoofing marks and bad bytes as U+FFFD and cuts long URLs"
     // A truncated multi-byte sequence at the end is one bad byte per byte.
     try std.testing.expectEqualStrings("x\u{FFFD}", linkText(&buf, "x\xe2"));
 
-    const long = "a" ** (link_max_codepoints + 5);
-    const shown = linkText(&buf, long);
+    const long: [link_max_codepoints + 5]u8 = @splat('a');
+    const shown = linkText(&buf, &long);
     try std.testing.expect(std.mem.endsWith(u8, shown, "\u{2026}"));
     try std.testing.expectEqual(link_max_codepoints + 3, shown.len);
     // A cut never splits a codepoint: the widest input still fits the buffer.
-    const wide = "\u{1F600}" ** (link_max_codepoints + 1);
-    const wide_shown = linkText(&buf, wide);
+    const wide: [link_max_codepoints + 1][4]u8 = @splat("\u{1F600}".*);
+    const wide_shown = linkText(&buf, std.mem.sliceAsBytes(&wide));
     try std.testing.expect(std.unicode.utf8ValidateSlice(wide_shown));
     try std.testing.expectEqual(link_max_codepoints * 4 + 3, wide_shown.len);
 }

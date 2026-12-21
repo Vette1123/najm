@@ -16,6 +16,7 @@ const Library = font.Library;
 const SharedGrid = font.SharedGrid;
 const Style = font.Style;
 const Presentation = font.Presentation;
+const global = @import("../../global.zig");
 
 const log = std.log.scoped(.font_shaper);
 
@@ -37,7 +38,7 @@ pub const Shaper = struct {
     /// The codepoints added to the buffer before shaping. We need to keep
     /// these separately because after shaping, HarfBuzz replaces codepoints
     /// with glyph indices in the buffer.
-    codepoints: std.ArrayListUnmanaged(Codepoint) = .{},
+    codepoints: std.ArrayList(Codepoint) = .empty,
 
     /// Whether the current run is shaped right to left.
     rtl: bool = false,
@@ -91,7 +92,7 @@ pub const Shaper = struct {
         return Shaper{
             .alloc = alloc,
             .hb_buf = try harfbuzz.Buffer.create(),
-            .cell_buf = .{},
+            .cell_buf = .empty,
             .hb_feats = hb_feats,
         };
     }
@@ -139,8 +140,8 @@ pub const Shaper = struct {
             // We have to lock the grid to get the face and unfortunately
             // freetype faces (typically used with harfbuzz) are not thread
             // safe so this has to be an exclusive lock.
-            run.grid.lock.lock();
-            defer run.grid.lock.unlock();
+            run.grid.lock.lockUncancelable(global.io());
+            defer run.grid.lock.unlock(global.io());
             cell_width = run.grid.metrics.cell_width;
 
             const face = try run.grid.resolver.collection.getFace(run.font_index);
@@ -475,13 +476,14 @@ pub const Shaper = struct {
 test "run iterator" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     {
         // Make a screen with some data
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -505,7 +507,7 @@ test "run iterator" {
 
     // Spaces should be part of a run
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -528,7 +530,7 @@ test "run iterator" {
 
     {
         // Make a screen with some data
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -559,13 +561,14 @@ test "run iterator" {
 test "run iterator: empty cells with background set" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     {
         // Make a screen with some data
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -614,6 +617,7 @@ test "run iterator: empty cells with background set" {
 test "shape" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
@@ -625,7 +629,7 @@ test "shape" {
     buf_idx += try std.unicode.utf8Encode(0x1F3FD, buf[buf_idx..]); // Medium skin tone
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -654,12 +658,13 @@ test "shape" {
 test "shape inconsolata ligs" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -688,7 +693,7 @@ test "shape inconsolata ligs" {
     }
 
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -720,12 +725,13 @@ test "shape inconsolata ligs" {
 test "shape monaspace ligs" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaperWithFont(alloc, .monaspace_neon);
     defer testdata.deinit();
 
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -761,11 +767,12 @@ test "shape monaspace ligs" {
 test "shape arabic forced LTR" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaperWithFont(alloc, .arabic);
     defer testdata.deinit();
 
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 120, .rows = 30 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 120, .rows = 30 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -903,7 +910,7 @@ fn shapeRtlForTest(
     from: u16,
     out: []font.shape.Cell,
 ) !usize {
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(std.testing.io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
     var s = t.vtStream();
     defer s.deinit();
@@ -980,7 +987,7 @@ test "shape joins a full-screen program's reversed letters where it put them" {
     try std.testing.expectEqual(@as(usize, 2), drawn_len);
 
     // The same word as Claude Code writes it: already noon then beh.
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(std.testing.io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
     var s = t.vtStream();
     defer s.deinit();
@@ -1012,12 +1019,13 @@ test "shape joins a full-screen program's reversed letters where it put them" {
 test "shape emoji width" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -1049,12 +1057,14 @@ test "shape emoji width" {
 test "shape emoji width long" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     // Make a screen and add a long emoji sequence to it.
     var t = try terminal.Terminal.init(
+        io,
         alloc,
         .{ .cols = 30, .rows = 3 },
     );
@@ -1065,7 +1075,7 @@ test "shape emoji width long" {
     const cell = &row.cells.ptr(page.memory)[0];
     cell.* = .{
         .content_tag = .codepoint,
-        .content = .{ .codepoint = 0x1F9D4 }, // Person with beard
+        .content = .{ .codepoint = @bitCast(@as(u24, 0x1F9D4)) }, // Person with beard
     };
     var graphemes = [_]u21{
         0x1F3FB, // Light skin tone (Fitz 1-2)
@@ -1104,11 +1114,12 @@ test "shape emoji width long" {
 test "shaper selects font for entire grapheme" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 5, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 5, .rows = 3 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -1138,6 +1149,7 @@ test "shaper selects font for entire grapheme" {
 test "shape variation selector VS15" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
@@ -1148,7 +1160,7 @@ test "shape variation selector VS15" {
     buf_idx += try std.unicode.utf8Encode(0xFE0E, buf[buf_idx..]); // ZWJ to force text
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -1179,6 +1191,7 @@ test "shape variation selector VS15" {
 test "shape variation selector VS16" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
@@ -1189,7 +1202,7 @@ test "shape variation selector VS16" {
     buf_idx += try std.unicode.utf8Encode(0xFE0F, buf[buf_idx..]); // ZWJ to force color
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -1217,15 +1230,120 @@ test "shape variation selector VS16" {
     try testing.expectEqual(@as(usize, 1), count);
 }
 
+test "shape emoji modifier implies emoji presentation" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    // Emoji fonts are fallbacks, as in SharedGridSet, so they must match
+    // the requested presentation.
+    var c = Collection.init();
+    c.load_options = .{ .library = lib };
+    _ = try c.add(alloc, try .init(
+        lib,
+        font.embedded.inconsolata,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = false, .size_adjustment = .none });
+    const color = try c.add(alloc, try .init(
+        lib,
+        font.embedded.emoji,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = true, .size_adjustment = .none });
+    _ = try c.add(alloc, try .init(
+        lib,
+        font.embedded.emoji_text,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = true, .size_adjustment = .none });
+
+    var grid: SharedGrid = try .init(alloc, .{ .collection = c });
+    defer grid.deinit(alloc);
+    var shaper: Shaper = try .init(alloc, .{});
+    defer shaper.deinit();
+
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice("\x1b[?2027h");
+    s.nextSlice("\u{1F590}\u{1F3FB}\r\n"); // Raised hand, light skin tone
+    s.nextSlice("\u{270C}\u{1F3FB}\r\n"); // Victory hand, light skin tone
+
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+
+    for (0..2) |y| {
+        var it = shaper.runIterator(.{
+            .grid = &grid,
+            .cells = state.row_data.get(y).cells.slice(),
+        });
+        const run = (try it.next(alloc)).?;
+        try testing.expectEqual(color, run.font_index);
+    }
+}
+
+test "shape emoji modifier without a color font" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    // With no color font, the text font is used instead of U+FFFD.
+    var c = Collection.init();
+    c.load_options = .{ .library = lib };
+    _ = try c.add(alloc, try .init(
+        lib,
+        font.embedded.inconsolata,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = false, .size_adjustment = .none });
+    const text = try c.add(alloc, try .init(
+        lib,
+        font.embedded.emoji_text,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = true, .size_adjustment = .none });
+
+    var grid: SharedGrid = try .init(alloc, .{ .collection = c });
+    defer grid.deinit(alloc);
+    var shaper: Shaper = try .init(alloc, .{});
+    defer shaper.deinit();
+
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice("\x1b[?2027h\u{1F590}\u{1F3FB}");
+
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+
+    var it = shaper.runIterator(.{
+        .grid = &grid,
+        .cells = state.row_data.get(0).cells.slice(),
+    });
+    const run = (try it.next(alloc)).?;
+    try testing.expectEqual(text, run.font_index);
+    try testing.expectEqual(@as(u32, 2), shaper.hb_buf.getLength());
+}
+
 test "shape with empty cells in between" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     // Make a screen with some data
     var t = try terminal.Terminal.init(
+        io,
         alloc,
         .{ .cols = 30, .rows = 3 },
     );
@@ -1260,6 +1378,7 @@ test "shape with empty cells in between" {
 test "shape Combining characters" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
@@ -1273,6 +1392,7 @@ test "shape Combining characters" {
 
     // Make a screen with some data
     var t = try terminal.Terminal.init(
+        io,
         alloc,
         .{ .cols = 30, .rows = 3 },
     );
@@ -1312,6 +1432,7 @@ test "shape Combining characters" {
 test "shape Devanagari string" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     // We need a font that supports devanagari for this to work, if we can't
     // find Arial Unicode MS, which is a system font on macOS, we just skip
@@ -1323,7 +1444,7 @@ test "shape Devanagari string" {
     defer testdata.deinit();
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 30, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 30, .rows = 3 });
     defer t.deinit(alloc);
 
     // Disable grapheme clustering
@@ -1370,6 +1491,7 @@ test "shape Tai Tham vowels (position differs from advance)" {
     // // behavior.
     // const testing = std.testing;
     // const alloc = testing.allocator;
+    // const io = testing.io;
 
     // // We need a font that supports Tai Tham for this to work, if we can't find
     // // Noto Sans Tai Tham, which is a system font on macOS, we just skip the
@@ -1386,7 +1508,7 @@ test "shape Tai Tham vowels (position differs from advance)" {
     // buf_idx += try std.unicode.utf8Encode(0x1a70, buf[buf_idx..]); //  ᩰ
 
     // // Make a screen with some data
-    // var t = try terminal.Terminal.init(alloc, .{ .cols = 30, .rows = 3 });
+    // var t = try terminal.Terminal.init(io, alloc, .{ .cols = 30, .rows = 3 });
     // defer t.deinit(alloc);
 
     // // Enable grapheme clustering
@@ -1430,6 +1552,7 @@ test "shape Tai Tham vowels (position differs from advance)" {
 test "shape Tibetan characters" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     // We need a font that has multiple glyphs for this codepoint to reproduce
     // the old broken behavior, and Noto Serif Tibetan is one of them. It's not
@@ -1445,7 +1568,7 @@ test "shape Tibetan characters" {
     buf_idx += try std.unicode.utf8Encode(0x0f00, buf[buf_idx..]); // ༀ
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 30, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 30, .rows = 3 });
     defer t.deinit(alloc);
 
     // Enable grapheme clustering
@@ -1486,6 +1609,7 @@ test "shape Tai Tham letters (run_offset.y differs from zero)" {
     return error.SkipZigTest;
     // const testing = std.testing;
     // const alloc = testing.allocator;
+    // const io = testing.io;
 
     // // We need a font that supports Tai Tham for this to work, if we can't find
     // // Noto Sans Tai Tham, which is a system font on macOS, we just skip the
@@ -1507,7 +1631,7 @@ test "shape Tai Tham letters (run_offset.y differs from zero)" {
     // buf_idx += try std.unicode.utf8Encode(0x1a69, buf[buf_idx..]); // U
 
     // // Make a screen with some data
-    // var t = try terminal.Terminal.init(alloc, .{ .cols = 30, .rows = 3 });
+    // var t = try terminal.Terminal.init(io, alloc, .{ .cols = 30, .rows = 3 });
     // defer t.deinit(alloc);
 
     // // Enable grapheme clustering
@@ -1549,6 +1673,7 @@ test "shape Javanese ligatures" {
     return error.SkipZigTest;
     // const testing = std.testing;
     // const alloc = testing.allocator;
+    // const io = testing.io;
 
     // // We need a font that supports Javanese for this to work, if we can't find
     // // Noto Sans Javanese Regular, which is a system font on macOS, we just
@@ -1570,7 +1695,7 @@ test "shape Javanese ligatures" {
     // buf_idx += try std.unicode.utf8Encode(0xa9b8, buf[buf_idx..]); // Vowel sign SUKU
 
     // // Make a screen with some data
-    // var t = try terminal.Terminal.init(alloc, .{ .cols = 30, .rows = 3 });
+    // var t = try terminal.Terminal.init(io, alloc, .{ .cols = 30, .rows = 3 });
     // defer t.deinit(alloc);
 
     // // Enable grapheme clustering
@@ -1610,6 +1735,7 @@ test "shape Javanese ligatures" {
 test "shape Chakma vowel sign with ligature (vowel sign renders first)" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     // We need a font that supports Chakma for this to work, if we can't find
     // Noto Sans Chakma Regular, which is a system font on macOS, we just skip
@@ -1633,7 +1759,7 @@ test "shape Chakma vowel sign with ligature (vowel sign renders first)" {
     buf_idx += try std.unicode.utf8Encode(0x1112c, buf[buf_idx..]); // Vowel Sign U
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 30, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 30, .rows = 3 });
     defer t.deinit(alloc);
 
     // Enable grapheme clustering
@@ -1681,6 +1807,7 @@ test "shape Bengali ligatures with out of order vowels" {
 
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     // We need a font that supports Bengali for this to work, if we can't find
     // Arial Unicode MS, which is a system font on macOS, we just skip the
@@ -1708,7 +1835,7 @@ test "shape Bengali ligatures with out of order vowels" {
     buf_idx += try std.unicode.utf8Encode(0x09c7, buf[buf_idx..]); // Vowel sign E
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 30, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 30, .rows = 3 });
     defer t.deinit(alloc);
 
     // Enable grapheme clustering
@@ -1755,6 +1882,7 @@ test "shape Bengali ligatures with out of order vowels" {
 test "shape box glyphs" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
@@ -1765,7 +1893,7 @@ test "shape box glyphs" {
     buf_idx += try std.unicode.utf8Encode(0x2501, buf[buf_idx..]); //
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -1814,7 +1942,7 @@ test "shape nerd font PUA glyphs without notdef" {
         text_len += try std.unicode.utf8Encode(cp, text[text_len..]);
     }
 
-    var t = try terminal.Terminal.init(alloc, .{
+    var t = try terminal.Terminal.init(std.testing.io, alloc, .{
         .cols = codepoints.len,
         .rows = 1,
     });
@@ -1852,7 +1980,7 @@ test "shape nerd font PUA boundary cases without notdef" {
             text_len += try std.unicode.utf8Encode(cp, text[text_len..]);
         }
 
-        var t = try terminal.Terminal.init(alloc, .{
+        var t = try terminal.Terminal.init(std.testing.io, alloc, .{
             .cols = codepoints.len,
             .rows = 1,
         });
@@ -1885,7 +2013,7 @@ test "shape nerd font PUA boundary cases without notdef" {
         var text: [8]u8 = undefined;
         const text_len = try std.unicode.utf8Encode(0xF023, &text);
 
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 2, .rows = 1 });
+        var t = try terminal.Terminal.init(std.testing.io, alloc, .{ .cols = 2, .rows = 1 });
         defer t.deinit(alloc);
 
         var stream = t.vtStream();
@@ -1930,7 +2058,7 @@ test "shape nerd font PUA boundary cases without notdef" {
         var pua: [4]u8 = undefined;
         const pua_len = try std.unicode.utf8Encode(0xF023, &pua);
 
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 2, .rows = 1 });
+        var t = try terminal.Terminal.init(std.testing.io, alloc, .{ .cols = 2, .rows = 1 });
         defer t.deinit(alloc);
 
         var stream = t.vtStream();
@@ -1957,12 +2085,13 @@ test "shape nerd font PUA boundary cases without notdef" {
 test "shape selection boundary" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -2062,12 +2191,13 @@ test "shape selection boundary" {
 test "shape cursor boundary" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     // Make a screen with some data
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
 
     var s = t.vtStream();
@@ -2199,12 +2329,14 @@ test "shape cursor boundary" {
 test "shape cursor boundary and colored emoji" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     // Make a screen with some data
     var t = try terminal.Terminal.init(
+        io,
         alloc,
         .{ .cols = 3, .rows = 10 },
     );
@@ -2298,13 +2430,14 @@ test "shape cursor boundary and colored emoji" {
 test "shape cell attribute change" {
     const testing = std.testing;
     const alloc = testing.allocator;
+    const io = testing.io;
 
     var testdata = try testShaper(alloc);
     defer testdata.deinit();
 
     // Plain >= should shape into 1 run
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -2330,7 +2463,7 @@ test "shape cell attribute change" {
 
     // Bold vs regular should split
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 3, .rows = 10 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 10 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -2358,7 +2491,7 @@ test "shape cell attribute change" {
 
     // Changing fg color should split
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 3, .rows = 10 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 10 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -2389,7 +2522,7 @@ test "shape cell attribute change" {
 
     // Changing bg color should not split
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 3, .rows = 10 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 10 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();
@@ -2420,7 +2553,7 @@ test "shape cell attribute change" {
 
     // Same bg color should not split
     {
-        var t = try terminal.Terminal.init(alloc, .{ .cols = 3, .rows = 10 });
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 10 });
         defer t.deinit(alloc);
 
         var s = t.vtStream();

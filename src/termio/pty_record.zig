@@ -10,6 +10,7 @@
 //! stays near twice that per terminal. Off when the variable is unset.
 
 const std = @import("std");
+const global = @import("../global.zig");
 const internal_os = @import("../os/main.zig");
 
 pub const rotate_bytes: u64 = 32 * 1024 * 1024;
@@ -17,8 +18,8 @@ pub const rotate_bytes: u64 = 32 * 1024 * 1024;
 var next_id = std.atomic.Value(u32).init(0);
 
 pub const Recorder = struct {
-    mutex: std.Thread.Mutex = .{},
-    file: ?std.fs.File = null,
+    mutex: std.Io.Mutex = .init,
+    file: ?std.Io.File = null,
     path: ?[]u8 = null,
     alloc: ?std.mem.Allocator = null,
     written: u64 = 0,
@@ -36,7 +37,7 @@ pub const Recorder = struct {
     /// stalled share would block the pty reader on every write.
     pub fn openIn(alloc: std.mem.Allocator, dir: []const u8, cols: u16, rows: u16) Recorder {
         if (internal_os.path.isNetworkOrDevicePath(dir)) return .{};
-        pruneOld(dir, std.time.timestamp());
+        pruneOld(dir, std.Io.Timestamp.now(global.io(), .real).toSeconds());
         const pid = if (@import("builtin").os.tag == .windows) std.os.windows.GetCurrentProcessId() else 0;
         const name = std.fmt.allocPrint(alloc, "najm-{d}-{d}.vt", .{ pid, next_id.fetchAdd(1, .monotonic) }) catch return .{};
         defer alloc.free(name);
@@ -50,8 +51,8 @@ pub const Recorder = struct {
     }
 
     pub fn deinit(self: *Recorder) void {
-        self.mutex.lock();
-        if (self.file) |f| f.close();
+        self.mutex.lockUncancelable(global.io());
+        if (self.file) |f| f.close(global.io());
         if (self.path) |p| self.alloc.?.free(p);
         self.* = .{};
     }
@@ -60,8 +61,8 @@ pub const Recorder = struct {
     /// the terminal is changed under, so the file keeps the order the
     /// terminal saw output and resizes in.
     pub fn output(self: *Recorder, bytes: []const u8) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(global.io());
+        defer self.mutex.unlock(global.io());
         if (self.file == null) return;
         // One write per read (up to 64 KiB of escaped lines), not one per
         // 4 KiB line: the reader waits on this write.
@@ -89,8 +90,8 @@ pub const Recorder = struct {
     const line_max = line_bytes * 4 + "send \n".len;
 
     pub fn resize(self: *Recorder, cols: u16, rows: u16) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(global.io());
+        defer self.mutex.unlock(global.io());
         if (self.file == null) return;
         self.cols = cols;
         self.rows = rows;
@@ -100,7 +101,7 @@ pub const Recorder = struct {
     }
 
     fn open(self: *Recorder, note: []const u8) !void {
-        const file = try std.fs.cwd().createFile(self.path.?, .{ .truncate = true });
+        const file = try std.Io.Dir.cwd().createFile(global.io(), self.path.?, .{ .truncate = true });
         self.file = file;
         self.written = 0;
         var buf: [192]u8 = undefined;
@@ -111,22 +112,22 @@ pub const Recorder = struct {
         if (self.written < rotate_bytes) return;
         const alloc = self.alloc.?;
         const path = self.path.?;
-        self.file.?.close();
+        self.file.?.close(global.io());
         self.file = null;
         const prev = std.fmt.allocPrint(alloc, "{s}.prev.vt", .{path[0 .. path.len - ".vt".len]}) catch return;
         defer alloc.free(prev);
         // A failed rename ends the recording: reopening would truncate the
         // only copy of what was recorded.
-        std.fs.cwd().rename(path, prev) catch return;
+        std.Io.Dir.cwd().rename(path, .cwd(), prev, global.io()) catch return;
         self.open("# rotated: this file starts on a blank screen, the screen before it is in .prev.vt\n") catch {};
     }
 
     fn writeRaw(self: *Recorder, bytes: []const u8) void {
         const file = self.file orelse return;
-        file.writeAll(bytes) catch {
+        file.writeStreamingAll(global.io(), bytes) catch {
             // A full disk or a removed directory ends the recording, never
             // the terminal.
-            file.close();
+            file.close(global.io());
             self.file = null;
             return;
         };
@@ -141,14 +142,15 @@ pub const keep_seconds: i64 = 2 * 24 * 60 * 60;
 /// Deletes this recorder's own files (`najm-*.vt`) in `dir` last written
 /// before `now - keep_seconds`. Anything else in the directory is left.
 pub fn pruneOld(dir_path: []const u8, now: i64) void {
-    var dir = std.fs.cwd().openDir(dir_path, .{ .iterate = true }) catch return;
-    defer dir.close();
+    const io = global.io();
+    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
     var it = dir.iterate();
-    while (it.next() catch return) |entry| {
+    while (it.next(io) catch return) |entry| {
         if (entry.kind != .file or !isRecording(entry.name)) continue;
-        const stat = dir.statFile(entry.name) catch continue;
-        const written: i64 = @intCast(@divFloor(stat.mtime, std.time.ns_per_s));
-        if (now - written > keep_seconds) dir.deleteFile(entry.name) catch {};
+        const stat = dir.statFile(io, entry.name, .{}) catch continue;
+        const written: i64 = stat.mtime.toSeconds();
+        if (now - written > keep_seconds) dir.deleteFile(io, entry.name) catch {};
     }
 }
 
@@ -176,21 +178,21 @@ test "pruning deletes only old recordings" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     for ([_][]const u8{ "najm-1-0.vt", "najm-1-0.prev.vt", "notes.txt" }) |name| {
-        const f = try tmp.dir.createFile(name, .{});
-        f.close();
+        const f = try tmp.dir.createFile(std.testing.io, name, .{});
+        f.close(std.testing.io);
     }
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     // Just written: nothing is old enough.
-    pruneOld(path, std.time.timestamp());
-    try tmp.dir.access("najm-1-0.vt", .{});
+    pruneOld(path, std.Io.Timestamp.now(std.testing.io, .real).toSeconds());
+    try tmp.dir.access(std.testing.io, "najm-1-0.vt", .{});
 
     // Three days on: both recordings go, the other file stays.
-    pruneOld(path, std.time.timestamp() + 3 * 24 * 60 * 60);
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("najm-1-0.vt", .{}));
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("najm-1-0.prev.vt", .{}));
-    try tmp.dir.access("notes.txt", .{});
+    pruneOld(path, std.Io.Timestamp.now(std.testing.io, .real).toSeconds() + 3 * 24 * 60 * 60);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "najm-1-0.vt", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "najm-1-0.prev.vt", .{}));
+    try tmp.dir.access(std.testing.io, "notes.txt", .{});
 }
 
 test "a recorded chunk escapes into what the replay decodes" {
@@ -210,7 +212,7 @@ test "a large read is recorded as whole send lines, in order with resizes" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(alloc, ".");
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", alloc);
     defer alloc.free(dir);
 
     var rec = Recorder.openIn(alloc, dir, 80, 24);
@@ -225,12 +227,14 @@ test "a large read is recorded as whole send lines, in order with resizes" {
     rec.deinit();
 
     var it = tmp.dir.iterate();
-    const entry = (try it.next()).?;
-    const text = try tmp.dir.readFileAlloc(alloc, entry.name, 1 << 20);
+    const entry = (try it.next(std.testing.io)).?;
+    const text = try tmp.dir.readFileAlloc(std.testing.io, entry.name, alloc, .limited(1 << 20));
     defer alloc.free(text);
     try std.testing.expect(std.mem.startsWith(u8, text, "# recorded by Najm\nsize 80 24\npty conpty\n"));
     try std.testing.expectEqual(@as(usize, 13), std.mem.count(u8, text, "send "));
-    const full_line = "send " ++ "\\x80" ** Recorder.line_bytes ++ "\n";
+    const escaped: [Recorder.line_bytes][4]u8 = @splat("\\x80".*);
+    const full_line = try std.mem.concat(alloc, u8, &.{ "send ", std.mem.sliceAsBytes(&escaped), "\n" });
+    defer alloc.free(full_line);
     try std.testing.expectEqual(@as(usize, 12), std.mem.count(u8, text, full_line));
     try std.testing.expect(std.mem.endsWith(u8, text, "resize 100 40\nsend ok\n"));
 }

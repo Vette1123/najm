@@ -125,6 +125,7 @@ const host_titlebar_action_button_size = win32.host_titlebar_action_button_size;
 const infoBannersExpire = win32.infoBannersExpire;
 const input = @import("../../input.zig");
 const internal_os = @import("../../os/main.zig");
+const global = @import("../../global.zig");
 const isHighContrastActive = win32.isHighContrastActive;
 const keyEventFromWin32Message = win32.keyEventFromWin32Message;
 const keyPressed = win32.keyPressed;
@@ -265,6 +266,7 @@ const CoreApp = @import("../../App.zig");
 const CoreSurface = @import("../../Surface.zig");
 const UpdateNotice = win32.UpdateNotice;
 const build_config = @import("../../build_config.zig");
+const win32_layouts = @import("../win32_layouts.zig");
 const hostWindowProc = win32.hostWindowProc;
 const palette_list_class_name = win32.palette_list_class_name;
 const TestSession = win32.TestSession;
@@ -849,6 +851,32 @@ pub const Host = struct {
     hidden_by_toggle: bool = false,
     tabs: std.ArrayListUnmanaged(Tab) = .empty,
     active_tab: usize = 0,
+    /// What the programs in every tab asked of the taskbar button when
+    /// `App.syncTaskbarProgressForHost` last ran for this window
+    /// (`taskbarAttention`). Owned by that function.
+    taskbar_attention: win32_program_status.TaskbarAttention = .none,
+    /// The desired report at the last sync, including when delivery failed.
+    /// Hidden windows keep their previous report until the next show.
+    taskbar_report: ?win32_program_status.TaskbarReport = null,
+    /// Explorer announced this button. Hiding the window or losing that
+    /// shell invalidates the announcement.
+    taskbar_button_ready: bool = false,
+    /// The last report applied to the taskbar button showed something, and
+    /// no clear has been applied since. `taskbar_report` is what a sync last
+    /// recorded, which before the button is ready need not be what the
+    /// button was told; a cleared report is applied while this is set, on a
+    /// new button too, since whether Explorer keeps old progress is not
+    /// observable.
+    taskbar_button_shows: bool = false,
+    /// A button disappeared with progress showing. A successful clear
+    /// only posts a message and can miss the replacement button. Replay
+    /// it on announcements even across further hides.
+    taskbar_replay_clear: bool = false,
+    /// A failed delivery gets one request to replace the shared interface
+    /// and at most three local retries, all on this window's UI thread.
+    taskbar_reconnect: bool = false,
+    taskbar_retry_count: u8 = 0,
+    taskbar_retry_at: ?u64 = null,
     /// Retry failed label syncs even after layout has committed button placements.
     tab_buttons_dirty: bool = false,
     next_tab_id: u32 = 1,
@@ -894,12 +922,20 @@ pub const Host = struct {
     /// desktop, where `GetCursorPos` fails.
     test_pane_divider_no_cursor_pos: bool = false,
     overlay_mode: HostOverlayMode = .none,
+    test_layout_alloc: if (builtin.is_test) ?Allocator else void = if (builtin.is_test) null else {},
+    test_confirm_write: if (builtin.is_test) ?*const fn (*Host, HWND, [:0]const u16) anyerror!void else void = if (builtin.is_test) null else {},
     /// Surface a title prompt's text was last filled from, while
     /// `overlay_view.shape(overlay_mode).follows_active_surface`, so the
     /// text refills when the active surface changes (a tab switch or focus
     /// moving to another split pane). Only compared with `activeSurface()`,
     /// never dereferenced.
     overlay_text_surface: ?*const Surface = null,
+    /// Source window ID captured when `HostOverlayMode.save_layout` opens, so
+    /// submitting saves the window the prompt was opened from even if focus
+    /// moves elsewhere before Enter.
+    save_layout_source_host_id: ?u32 = null,
+    /// Layout overwrite waiting for `HostOverlayMode.confirm` approval.
+    pending_layout_save: ?PendingLayoutSave = null,
     /// Active confirm overlay payload when `overlay_mode == .confirm`.
     /// Owned byte slices (`title`, `body`, `accept_label`,
     /// `cancel_label`) are allocated via `app.core_app.alloc` and
@@ -1145,10 +1181,14 @@ pub const Host = struct {
     banner_placement: ChildPlacement = .{},
     banner_prev_proc: ?*const anyopaque = null,
     banner_uia_provider: ?*win32_uia.ChromeControlProvider = null,
-    /// Open Release or Install (control 1914) and the close button or
+    /// The current update action (control 1914) and the close button or
     /// Dismiss (1915): BUTTON children of the banner, indexed by
     /// `BannerButton`.
     banner_buttons: [2]?HWND = .{ null, null },
+    banner_revision: usize = 0,
+    /// Only the check failure still occupying this window's banner may
+    /// be retired by a successful retry.
+    update_check_error_revision: ?usize = null,
     banner_button_placements: [2]ChildPlacement = .{ .{}, .{} },
     banner_button_uia_providers: [2]?*win32_uia.ChromeControlProvider = .{ null, null },
     /// The content area and top `layout` last gave the banner;
@@ -1161,8 +1201,9 @@ pub const Host = struct {
     banner_focused: bool = false,
     /// A new update notice to announce once the banner is on screen.
     banner_announce_pending: bool = false,
-    /// The message (`banner_text`) was raised behind a program's prompt,
-    /// which does not show it, and has not been painted since. No overlay's
+    /// The message (`banner_text`) was raised behind a prompt that keeps
+    /// its body (`confirmKeepsBody`: a program's, or a user's paste), which
+    /// does not show it, and has not been painted since. No overlay's
     /// line shows it (`overlayBannerText`), and an overlay's own clears
     /// leave it (`clearOverlayBanner`: an overlay's open and close, a
     /// palette keystroke, `submitOverlay`), until its first paint announces
@@ -1329,6 +1370,11 @@ pub const Host = struct {
     history_floor: u64 = 0,
     structural_undo_entries: win32_structural_history.List(StructuralUndoEntry) = .empty,
     structural_redo_entries: win32_structural_history.List(StructuralUndoEntry) = .empty,
+
+    pub const PendingLayoutSave = struct {
+        source_host_id: u32,
+        name: []u8,
+    };
 
     const StructuralHistoryDisposeMode = enum {
         normal,
@@ -1800,6 +1846,9 @@ pub const Host = struct {
         self.active_tab = activeTabAfterRemoval(self.active_tab, index, self.tabs.items.len);
         window_state.refreshBackgroundOpacity(self);
         self.notifyActiveTabUiaSelectionChanged(previous_tab_id);
+        // A closed tab's programs no longer color the taskbar button, though
+        // its panes stay alive in undo history.
+        self.syncTaskbarAttention();
 
         return .{
             .kind = .close_tab,
@@ -1862,6 +1911,8 @@ pub const Host = struct {
             value.tab = self.tabs.orderedRemove(insert_index);
             self.active_tab = previous_active;
             window_state.refreshBackgroundOpacity(self);
+            // The restore published the tab's status; the tab is gone again.
+            self.syncTaskbarAttention();
             return err;
         };
         if (shell_prepared) |*prepared| self.app.applyShellEffects(prepared.effects(), .{});
@@ -2984,7 +3035,7 @@ pub const Host = struct {
 
     fn setConfigTheme(config: *configpkg.Config, name: []const u8) !void {
         const arena = config._arena.?.allocator();
-        const owned = try arena.dupeZ(u8, name);
+        const owned = try arena.dupeSentinel(u8, name, 0);
         config.theme = .{
             .light = owned,
             .dark = owned,
@@ -2993,15 +3044,16 @@ pub const Host = struct {
 
     fn loadPaletteThemeConfig(self: *Host, name: []const u8) !configpkg.Config {
         const alloc = self.app.core_app.alloc;
-        const cwd_before = try std.process.getCwdAlloc(alloc);
+        const io = global.io();
+        const cwd_before = try std.process.currentPathAlloc(io, alloc);
         defer alloc.free(cwd_before);
 
         var changed_cwd = false;
         if (self.app.startup_cwd) |cwd| {
-            try std.process.changeCurDir(cwd);
+            try std.process.setCurrentPath(io, cwd);
             changed_cwd = true;
         }
-        defer if (changed_cwd) std.process.changeCurDir(cwd_before) catch |err| {
+        defer if (changed_cwd) std.process.setCurrentPath(io, cwd_before) catch |err| {
             log.warn("palette theme cwd restore failed path={f} err={}", .{ internal_os.redact.bytes(cwd_before), err });
         };
 
@@ -3032,6 +3084,14 @@ pub const Host = struct {
         try preview.finalize();
         App.forgetLaunchLayout(preview);
         try configpkg.pane_launch.keepSources(preview, running);
+        // This preview skips the normal config-change path. Keep the
+        // committed network policy, including the lifetime of its URL.
+        preview.@"auto-update" = running.@"auto-update";
+        preview.@"auto-update-channel" = running.@"auto-update-channel";
+        preview.@"auto-update-feed-url" = if (running.@"auto-update-feed-url") |url|
+            try preview._arena.?.allocator().dupeSentinel(u8, url, 0)
+        else
+            null;
     }
 
     pub fn swapRuntimeConfigFromPalette(self: *Host, new_config: configpkg.Config) configpkg.Config {
@@ -3561,6 +3621,7 @@ pub const Host = struct {
     pub const paintPaletteList = palette_controller.HostControls.paintPaletteList;
 
     pub fn deinit(self: *Host) void {
+        self.taskbarButtonLost();
         self.power_notifications.deinit();
         // Stop the tween heartbeat timer before we tear down the
         // scheduler — leaving a SetTimer bound to a destroyed HWND
@@ -3609,6 +3670,7 @@ pub const Host = struct {
         // A prompt still open when its window goes, such as a window-close
         // prompt whose last terminal exited meanwhile.
         if (self.confirm_payload) |*payload| payload.deinit(self.app.core_app.alloc);
+        self.clearPendingLayoutSave();
         if (self.overlay_completion_seed) |value| self.app.core_app.alloc.free(value);
         if (self.overlay_completion_value) |value| self.app.core_app.alloc.free(value);
         if (self.cached_overlay_edit) |value| self.app.core_app.alloc.free(value);
@@ -3645,22 +3707,12 @@ pub const Host = struct {
         self.* = undefined;
     }
 
-    pub fn destroyChildControls(self: *Host) void {
-        if (self.hwnd) |hwnd| {
-            if (sys.IsWindow(hwnd) != 0) {
-                setWindowData(hwnd, null);
-            }
-        }
-
-        for (self.tabs.items) |*tab| detachChromeControlProvider(self.app, &tab.uia_provider);
-        detachChromeControlProvider(self.app, &self.tab_container_uia_provider);
-        detachChromeControlProvider(self.app, &self.new_tab_uia_provider);
-        detachChromeControlProvider(self.app, &self.overflow_uia_provider);
-        detachChromeControlProvider(self.app, &self.palette_button_uia_provider);
-        detachChromeControlProvider(self.app, &self.settings_button_uia_provider);
-        detachChromeControlProvider(self.app, &self.banner_uia_provider);
-        for (&self.banner_button_uia_providers) |*provider| detachChromeControlProvider(self.app, provider);
-
+    /// The overlay's prompt controls (`ensureOverlayControls` makes them)
+    /// and their UIA providers, detached before each window goes. Also the
+    /// unwind of a failed `ensureOverlayControls`, whose guard keys off
+    /// `overlay_edit_hwnd`: a control left behind there would make every
+    /// later open skip creation and find the overlay incomplete.
+    pub fn destroyOverlayControls(self: *Host) void {
         detachChromeControlProvider(self.app, &self.overlay_title_uia_provider);
         detachChromeControlProvider(self.app, &self.overlay_body_uia_provider);
         destroySubclassedWindow(&self.overlay_label_hwnd, &self.overlay_label_prev_proc);
@@ -3708,6 +3760,25 @@ pub const Host = struct {
         self.overlay_button_prev_proc = null;
         destroySubclassedWindowWithPrev(&self.overlay_accept_hwnd, overlay_prev);
         destroySubclassedWindowWithPrev(&self.overlay_cancel_hwnd, overlay_prev);
+    }
+
+    pub fn destroyChildControls(self: *Host) void {
+        if (self.hwnd) |hwnd| {
+            if (sys.IsWindow(hwnd) != 0) {
+                setWindowData(hwnd, null);
+            }
+        }
+
+        for (self.tabs.items) |*tab| detachChromeControlProvider(self.app, &tab.uia_provider);
+        detachChromeControlProvider(self.app, &self.tab_container_uia_provider);
+        detachChromeControlProvider(self.app, &self.new_tab_uia_provider);
+        detachChromeControlProvider(self.app, &self.overflow_uia_provider);
+        detachChromeControlProvider(self.app, &self.palette_button_uia_provider);
+        detachChromeControlProvider(self.app, &self.settings_button_uia_provider);
+        detachChromeControlProvider(self.app, &self.banner_uia_provider);
+        for (&self.banner_button_uia_providers) |*provider| detachChromeControlProvider(self.app, provider);
+
+        self.destroyOverlayControls();
 
         const chrome_prev = self.chrome_button_prev_proc;
         self.chrome_button_prev_proc = null;
@@ -4647,7 +4718,7 @@ pub const Host = struct {
         if (sys.AdjustWindowRectExForDpi(&rect, window_start.hostStyle(framed, false), 0, ex_style, dpi) == 0) {
             // Not a (0,0) frame: this window's own, scaled to `dpi`, which is
             // what the grab used before #703.
-            log.warn("tear-off frame at dpi={} not known err={}; this window's own frame, scaled", .{ dpi, windows.kernel32.GetLastError() });
+            log.warn("tear-off frame at dpi={} not known err={}; this window's own frame, scaled", .{ dpi, std.os.windows.GetLastError() });
             var window_rect: RECT = undefined;
             var origin: POINT = .{ .x = 0, .y = 0 };
             if (sys.GetWindowRect(hwnd, &window_rect) == 0 or sys.ClientToScreen(hwnd, &origin) == 0) return .{ .x = 0, .y = 0 };
@@ -5041,7 +5112,7 @@ pub const Host = struct {
         const prior_target_tree = self.tabs.items[self.active_tab].tree;
         const prior_target_focus = self.tabs.items[self.active_tab].focused;
         self.tabs.items[self.active_tab].tree = next_tree;
-        self.tabs.items[self.active_tab].focused = @enumFromInt(target_node_count + source_focus.idx());
+        self.tabs.items[self.active_tab].focused = @fromBackingInt(@intCast(target_node_count + source_focus.idx()));
         var removed = self.tabs.orderedRemove(source_index);
         self.destroyTabButton(&removed);
         removed.button_placement = .{};
@@ -5370,7 +5441,7 @@ pub const Host = struct {
         try std.testing.expectEqual(@as(usize, 0), host.active_tab);
 
         // Backward with Shift held.
-        var held = [_]u8{0} ** 256;
+        var held = @as([256]u8, @splat(0));
         held[c.VK_SHIFT] = 0x80;
         keyboard.set(&held);
         _ = sys.SetFocus(stops[0]);
@@ -5380,7 +5451,7 @@ pub const Host = struct {
             try std.testing.expectEqual(@as(LRESULT, 0), sys.SendMessageW(from, c.WM_KEYDOWN, c.VK_TAB, 0));
             try std.testing.expectEqual(@as(?HWND, stops[(count - i - 1) % count]), sys.GetFocus());
         }
-        keyboard.set(&([_]u8{0} ** 256));
+        keyboard.set(&(@as([256]u8, @splat(0))));
 
         // Enter is a keyboard activation, not a synthetic mouse press.
         const Clicks = struct {
@@ -5877,7 +5948,7 @@ pub const Host = struct {
 
         fn take() usize {
             var count: usize = 0;
-            while (watched.?.core_surface.io.mailbox.spsc.queue.pop()) |message| {
+            while (watched.?.core_surface.io.mailbox.spsc.queue.pop(std.testing.io)) |message| {
                 message.deinit();
                 count += 1;
             }
@@ -5928,10 +5999,10 @@ pub const Host = struct {
         var client: RECT = undefined;
         _ = sys.GetClientRect(surface.hwnd.?, &client);
         const queue = surface.core_surface.io.mailbox.spsc.queue;
-        const resize = (queue.pop() orelse return error.TestExpectedResize).resize;
+        const resize = (queue.pop(std.testing.io) orelse return error.TestExpectedResize).resize;
         try std.testing.expectEqual(@as(u32, @intCast(client.right)), resize.screen.width);
         try std.testing.expectEqual(@as(u32, @intCast(client.bottom)), resize.screen.height);
-        try std.testing.expect(queue.pop() == null);
+        try std.testing.expect(queue.pop(std.testing.io) == null);
         try std.testing.expectEqual(@as(u8, 0), surface.core_surface.resize_batch.depth);
     }
 
@@ -6070,7 +6141,7 @@ pub const Host = struct {
         try std.testing.expectEqual(@as(usize, 0), PaneQueueRecorder.shows);
         try std.testing.expect(!surface_b.window_visible);
         try std.testing.expect(sys.IsWindowVisible(surface_b.hwnd.?) == 0);
-        try std.testing.expect(surface_b.core_surface.io.mailbox.spsc.queue.pop() == null);
+        try std.testing.expect(surface_b.core_surface.io.mailbox.spsc.queue.pop(std.testing.io) == null);
         try std.testing.expectEqual(@as(u8, 0), surface_b.core_surface.resize_batch.depth);
         try expectOneLaidOutResize(&surface_a);
     }
@@ -6195,8 +6266,16 @@ pub const Host = struct {
     /// Recompute what tab `index` shows for its programs' status (OSC 7501)
     /// and repaint it when that changed. Assistive technology hears when
     /// what `ItemStatus` says changes other than by progress: a new state,
-    /// a new request or result, or another record taking the lead.
+    /// a new request or result, or another record taking the lead. Then the
+    /// taskbar button follows.
     pub fn refreshTabStatus(self: *Host, index: usize) void {
+        self.recomputeTabStatus(index);
+        self.syncTaskbarAttention();
+    }
+
+    /// `refreshTabStatus` without the taskbar sync, which looks at every pane
+    /// of the window: for a caller that recomputes many tabs and syncs once.
+    fn recomputeTabStatus(self: *Host, index: usize) void {
         if (index >= self.tabs.items.len) return;
         const tab = &self.tabs.items[index];
         const previous = tab.status_indicator;
@@ -6230,8 +6309,95 @@ pub const Host = struct {
         }
     }
 
+    /// What the programs in every tab and pane of this window ask of the
+    /// taskbar button (see `win32_program_status.TaskbarAttention`).
+    pub fn taskbarAttention(self: *const Host) win32_program_status.TaskbarAttention {
+        var attention: win32_program_status.TaskbarAttention = .none;
+        for (self.tabs.items) |*tab| {
+            var it = tab.tree.iterator();
+            while (it.next()) |entry| {
+                const next = entry.view.taskbarAttention();
+                if (@backingInt(next) > @backingInt(attention)) attention = next;
+            }
+        }
+        return attention;
+    }
+
+    /// What the button should show for this window now: the active pane's
+    /// own report with the window's attention put over it
+    /// (`win32_program_status.windowTaskbarReport`).
+    pub fn taskbarReportNow(self: *const Host) ?win32_program_status.TaskbarReport {
+        const active = if (self.activeSurface()) |surface| surface.effectiveTaskbarProgress() else null;
+        return win32_program_status.windowTaskbarReport(active, self.taskbarAttention());
+    }
+
+    /// Update the taskbar button when what it should show is not what it
+    /// last showed. Runs wherever tab status is recomputed and wherever a
+    /// tab leaves or joins the strip, so a background tab's news, its
+    /// acknowledgement and its closing reach the button immediately. Only
+    /// a failed delivery needs a timer, which bypasses this equality check.
+    /// The whole report is compared, not the attention alone: a pane's
+    /// config can make its own value eligible while the attention stays.
+    /// A window that is not shown is left to the sync that follows its show
+    /// (`App.syncTaskbarProgressForHost` does nothing for it).
+    pub fn syncTaskbarAttention(self: *Host) void {
+        if (std.meta.eql(self.taskbarReportNow(), self.taskbar_report)) return;
+        self.app.syncTaskbarProgressForHost(self.id);
+    }
+
+    /// A pre-hide message can arrive after re-show. GetMessageTime refers
+    /// to the last dequeued message, and two shows can share a tick. Accept
+    /// visible announcements and replay even an apparently successful clear.
+    pub fn taskbarButtonCreated(self: *Host) void {
+        const hwnd = self.hwnd orelse return;
+        if (sys.IsWindowVisible(hwnd) == 0) return;
+        self.app.taskbarButtonReady(self);
+    }
+
+    pub fn taskbarButtonLost(self: *Host) void {
+        if (self.taskbar_button_ready and self.taskbar_button_shows) self.taskbar_replay_clear = true;
+        self.taskbar_button_ready = false;
+        self.stopTaskbarRetry();
+    }
+
+    pub fn stopTaskbarRetry(self: *Host) void {
+        if (self.taskbar_retry_at != null) {
+            if (self.hwnd) |hwnd| _ = sys.KillTimer(hwnd, c.TASKBAR_RETRY_TIMER_ID);
+            self.taskbar_retry_at = null;
+        }
+        self.taskbar_retry_count = 0;
+        self.taskbar_reconnect = false;
+    }
+
+    pub fn scheduleTaskbarRetry(self: *Host, reconnect: bool) void {
+        const hwnd = self.hwnd orelse return;
+        const delays = [_]UINT{ 100, 500, 2000 };
+        if (!self.taskbar_button_ready or self.taskbar_retry_at != null or
+            self.taskbar_retry_count >= delays.len) return;
+        if (self.taskbar_retry_count == 0) self.taskbar_reconnect = reconnect;
+        const delay = delays[self.taskbar_retry_count];
+        self.taskbar_retry_count += 1;
+        if (sys.SetTimer(hwnd, c.TASKBAR_RETRY_TIMER_ID, delay, null) == 0) {
+            log.warn("taskbar retry timer failed err={d}", .{sys.GetLastError()});
+            return;
+        }
+        self.taskbar_retry_at = sys.GetTickCount64() + delay;
+    }
+
+    /// KillTimer leaves queued messages behind. A tick from a previous
+    /// delivery must not consume a newer deadline or restart a stopped retry.
+    pub fn taskbarRetryTick(self: *Host) void {
+        const at = self.taskbar_retry_at orelse return;
+        if (sys.GetTickCount64() < at) return;
+        if (self.hwnd) |hwnd| _ = sys.KillTimer(hwnd, c.TASKBAR_RETRY_TIMER_ID);
+        self.taskbar_retry_at = null;
+        if (self.taskbar_button_ready) self.app.syncTaskbarProgressForHost(self.id);
+    }
+
     fn refreshAllTabStatus(self: *Host) void {
-        for (0..self.tabs.items.len) |index| self.refreshTabStatus(index);
+        for (0..self.tabs.items.len) |index| self.recomputeTabStatus(index);
+        // One window-wide sync for the batch, not one per tab.
+        self.syncTaskbarAttention();
     }
 
     /// A tab joined or left the strip. Neither needs to change a selection (a
@@ -6241,6 +6407,9 @@ pub const Host = struct {
     /// children of the Selection container, so the host's root is told its
     /// children changed.
     pub fn notifyTabListUiaChanged(self: *Host) void {
+        // The tab that left or joined may have been what colored the
+        // taskbar button.
+        self.syncTaskbarAttention();
         for (self.tabs.items) |tab| {
             if (tab.uia_provider) |provider| provider.syncCloseChild();
         }
@@ -6956,6 +7125,10 @@ pub const Host = struct {
         // (`destroy_after_structural_dispose`) stays hidden.
         if (self.destroy_after_structural_dispose and self.tabs.items.len == 0) return;
         self.setVisible(true);
+        // Changes while it was hidden were not sent to its button
+        // (`syncTaskbarAttention`), and `toggle_visibility` activates the
+        // pane of one window only.
+        self.app.syncTaskbarProgressForHost(self.id);
         try self.layout();
     }
 
@@ -7077,20 +7250,7 @@ pub const Host = struct {
 
         self.banner_kind = next_kind;
         try appendOwnedString(self.app.core_app.alloc, &self.banner_text, next_text);
-        // This announces the banner itself, below.
-        self.banner_announce_pending = false;
-        // A message raised behind a program's prompt is not shown there
-        // (`overlay_view.confirmBody`): it is kept, and announced at its
-        // first paint instead of now.
-        self.banner_kept_from_prompt = next_text != null and self.programConfirmOpen();
-        // A new message gets a full countdown of its own, from its first
-        // paint (`bannerPainted`).
-        self.banner_painted = false;
-        self.stopBannerExpiry();
-        self.placeBanner(true);
-        if (!self.banner_kept_from_prompt) {
-            if (self.banner_uia_provider) |provider| provider.raiseLiveRegionChanged();
-        }
+        self.finishBannerChange();
         // While an overlay is open, banner text is rendered inside the
         // overlay feedback lane rather than the ordinary host banner lane.
         if (self.overlay_mode != .none) self.invalidateOverlayText();
@@ -7105,13 +7265,13 @@ pub const Host = struct {
         // to put a banner raised mid-prompt on screen. Push it into the
         // control now instead of waiting for whatever runs `refreshChrome`
         // next, and announce it there: the host banner's own provider is
-        // on an HWND that stays hidden for the whole overlay. A program's
-        // prompt shows no message in its line (`overlayBannerText`): one
-        // raised or cleared behind it changes nothing there, so there is
-        // nothing to push or announce, and a raised one is kept for the
-        // banner. On a user's prompt this call has already cleared the
-        // kept flag.
-        if (self.overlay_mode == .confirm and !self.programConfirmOpen()) {
+        // on an HWND that stays hidden for the whole overlay. A prompt that
+        // keeps its body (a program's, or a user's paste) shows no message
+        // in its line (`overlayBannerText`): one raised or cleared behind
+        // it changes nothing there, so there is nothing to push or
+        // announce, and a raised one is kept for the banner. On any other
+        // prompt this call has already cleared the kept flag.
+        if (self.overlay_mode == .confirm and !self.confirmKeepsBody()) {
             _ = chromeSyncOrLog("confirm body banner sync failed", self.syncOverlayHint());
             if (self.confirmBodyTextPlaced()) {
                 if (self.overlay_body_uia_provider) |provider| provider.raiseLiveRegionChanged();
@@ -7119,9 +7279,50 @@ pub const Host = struct {
         }
     }
 
+    /// Closing a prompt clears its message, revealing a covered config
+    /// warning. Opening the next prompt clears that warning too. A kept
+    /// message survives both clears. Commit their combined effect without
+    /// allocating the intermediate text or rewriting the staged hint.
+    pub fn commitConfirmBanners(self: *Host) void {
+        if (self.banner_kept_from_prompt) return;
+        if (self.banner_text == null and self.config_problems_text == null) return;
+        const alloc = self.app.core_app.alloc;
+        if (self.config_problems_text) |value| alloc.free(value);
+        self.config_problems_text = null;
+        if (self.banner_text) |value| alloc.free(value);
+        self.banner_text = null;
+        self.banner_kind = .none;
+        self.finishBannerChange();
+    }
+
+    // The same HWND can go from Cancel to Install while a press or an
+    // asynchronous UIA invocation is outstanding. Neither transfers.
+    fn invalidateBannerPress(self: *Host) void {
+        self.banner_revision +%= 1;
+        if (self.bannerButtonOf(sys.GetCapture()) != null) _ = sys.ReleaseCapture();
+    }
+
+    fn finishBannerChange(self: *Host) void {
+        self.invalidateBannerPress();
+        self.banner_announce_pending = false;
+        // A message raised behind a prompt that keeps its body (a program's,
+        // or a user's paste) is not shown there (`overlay_view.confirmBody`):
+        // it is kept, and announced at its first paint instead of now.
+        self.banner_kept_from_prompt = self.banner_text != null and self.confirmKeepsBody();
+        // A new message gets a full countdown of its own, from its first
+        // paint (`bannerPainted`).
+        self.banner_painted = false;
+        self.stopBannerExpiry();
+        self.placeBanner(true);
+        if (!self.banner_kept_from_prompt) {
+            if (self.banner_uia_provider) |provider| provider.raiseLiveRegionChanged();
+        }
+    }
+
     /// The app's update notice appeared, changed or went away. `announce`
     /// is true on one host only, so a reader hears a new notice once.
     pub fn updateNoticeChanged(self: *Host, announce: bool) void {
+        if (self.banner_text == null) self.invalidateBannerPress();
         // A message set with `setBanner` takes the banner's place, and stays
         // what the banner says and announces. A notice that an overlay keeps
         // off screen is announced when it comes on (`syncBannerChild`).
@@ -7275,7 +7476,7 @@ pub const Host = struct {
         host.active_tab = 0;
         try host.refreshModeIndicatorAt(1600);
         try std.testing.expectEqualStrings("COPY MODE", bannerUiaName(@ptrCast(&host), 0, &name));
-        app.update_notice = try UpdateNotice.init(std.testing.allocator, "1.3.200", "https://example.invalid/release", false);
+        app.update_notice = try UpdateNotice.init(std.testing.allocator, "1.3.200", "https://example.invalid/release", .open_release, "https://example.invalid/latest");
         defer {
             app.update_notice.?.deinit(std.testing.allocator);
             app.update_notice = null;
@@ -7290,13 +7491,13 @@ pub const Host = struct {
     }
 
     /// The message an open overlay's line shows: one raised while it is
-    /// open, never one kept from a program's prompt
+    /// open, never one kept from a prompt that keeps its body
     /// (`banner_kept_from_prompt`), which waits for the banner, whatever
-    /// overlay opens next, a user's own prompt included. A program's prompt
-    /// shows none: its body stays its own (`overlay_view.confirmBody`), and
-    /// nothing colours it.
+    /// overlay opens next, a user's own prompt included. Such a prompt (a
+    /// program's, or a user's paste) shows none: its body stays its own
+    /// (`overlay_view.confirmBody`), and nothing colours it.
     pub fn overlayBannerText(self: *const Host) ?[:0]const u8 {
-        if (self.banner_kept_from_prompt or self.programConfirmOpen()) return null;
+        if (self.banner_kept_from_prompt or self.confirmKeepsBody()) return null;
         return self.banner_text;
     }
 
@@ -7323,7 +7524,11 @@ pub const Host = struct {
     fn bannerActions(self: *const Host) chrome_layout.BannerActions {
         if (self.banner_text == null) {
             if (self.mode_indicator_text != null) return .mode;
-            if (self.app.update_notice) |notice| return if (notice.staged) .update_staged else .update;
+            if (self.app.update_notice) |notice| return switch (notice.action) {
+                .install => .update_staged,
+                .cancelling => .update_cancelling,
+                else => .update,
+            };
         }
         return .close;
     }
@@ -7331,7 +7536,7 @@ pub const Host = struct {
     pub fn bannerButtonOf(self: *const Host, hwnd: ?HWND) ?BannerButton {
         const value = hwnd orelse return null;
         for (self.banner_buttons, 0..) |button, i| {
-            if (button == value) return @enumFromInt(i);
+            if (button == value) return @fromBackingInt(@intCast(i));
         }
         return null;
     }
@@ -7568,7 +7773,7 @@ pub const Host = struct {
         // UIA Invoke is posted, so it can arrive after the button went away
         // (an overlay opened, the notice changed): a hidden button does
         // nothing.
-        if (!self.bannerShown() or !self.banner_button_placements[@intFromEnum(button)].visible) return;
+        if (!self.bannerShown() or !self.banner_button_placements[@backingInt(button)].visible) return;
         if (self.banner_text != null) {
             if (button != .dismiss) return;
             const had_focus = self.banner_focused;
@@ -7584,8 +7789,8 @@ pub const Host = struct {
             .primary => {
                 // Install can destroy this host; only the app is used after.
                 const app = self.app;
-                app.update_action_host = self;
-                defer app.update_action_host = null;
+                app.update_action_host_id = self.id;
+                defer app.update_action_host_id = null;
                 app.openUpdateNotice() catch |err| {
                     log.warn("failed to open update notice err={}", .{err});
                 };
@@ -7605,7 +7810,7 @@ pub const Host = struct {
             .dismiss => self.activateBannerButton(.dismiss),
             .other_button => {
                 const other: BannerButton = if (button == .primary) .dismiss else .primary;
-                if (focusableHwnd(self.banner_buttons[@intFromEnum(other)])) |target| {
+                if (focusableHwnd(self.banner_buttons[@backingInt(other)])) |target| {
                     if (target != hwnd) _ = sys.SetFocus(target);
                 }
             },
@@ -7716,14 +7921,21 @@ pub const Host = struct {
 
     fn bannerButtonLabel(self: *const Host, button: BannerButton) [:0]const u16 {
         if (self.banner_text != null) return std.unicode.utf8ToUtf16LeStringLiteral("\u{00D7}");
-        const staged = if (self.app.update_notice) |notice| notice.staged else false;
+        const action: UpdateNotice.Action = if (self.app.update_notice) |notice| notice.action else .open_release;
         return switch (button) {
-            .primary => if (staged)
-                std.unicode.utf8ToUtf16LeStringLiteral("Install")
-            else
-                std.unicode.utf8ToUtf16LeStringLiteral("Open Release"),
+            .primary => switch (action) {
+                inline else => |a| std.unicode.utf8ToUtf16LeStringLiteral(comptime a.label()),
+            },
             .dismiss => std.unicode.utf8ToUtf16LeStringLiteral("Dismiss"),
         };
+    }
+
+    fn bannerButtonUiaInvoke(ctx: *anyopaque, tag: usize) bool {
+        const self: *Host = @ptrCast(@alignCast(ctx));
+        const banner = self.banner_hwnd orelse return false;
+        if (!self.bannerShown() or !self.banner_button_placements[tag].visible) return false;
+        const child = self.banner_buttons[tag] orelse return false;
+        return sys.PostMessageW(banner, c.WM_WINHOSTTY_BANNER_INVOKE, self.banner_revision, @bitCast(@intFromPtr(child))) != 0;
     }
 
     /// A button's UIA name. F6 lands on a button, not on the banner's text,
@@ -7734,8 +7946,8 @@ pub const Host = struct {
             return std.fmt.bufPrint(buf, "Close: {s}", .{utf8BoundedPrefix(text, buf.len -| 7)}) catch "Close";
         }
         const notice = self.app.update_notice orelse return "";
-        const label = if (notice.staged) "Install" else "Open Release";
-        return switch (@as(BannerButton, @enumFromInt(tag))) {
+        const label = notice.action.label();
+        return switch (@as(BannerButton, @fromBackingInt(@intCast(tag)))) {
             .primary => if (notice.message_text) |text|
                 std.fmt.bufPrint(buf, "{s}: {s}", .{ label, utf8BoundedPrefix(text, buf.len -| label.len -| 2) }) catch label
             else
@@ -7810,7 +8022,7 @@ pub const Host = struct {
         };
         pub const raw = struct {
             extern "gdi32" fn CreateDIBSection(hdc: HDC, info: *const BITMAPINFOHEADER, usage: u32, bits: *?[*]u32, section: ?*anyopaque, offset: u32) callconv(.winapi) HGDIOBJ;
-            pub extern "gdi32" fn GdiFlush() callconv(.winapi) i32;
+            pub const GdiFlush = sys.GdiFlush;
         };
 
         dc: HDC,
@@ -7915,8 +8127,8 @@ pub const Host = struct {
 
     fn bannerTestPress(host: *Host, button: BannerButton) void {
         const banner = host.banner_hwnd.?;
-        const child = host.banner_buttons[@intFromEnum(button)].?;
-        const id: usize = 1914 + @as(usize, @intFromEnum(button));
+        const child = host.banner_buttons[@backingInt(button)].?;
+        const id: usize = 1914 + @as(usize, @backingInt(button));
         _ = sys.SendMessageW(banner, c.WM_COMMAND, (c.BN_CLICKED << 16) | id, @bitCast(@intFromPtr(child)));
     }
 
@@ -7936,7 +8148,7 @@ pub const Host = struct {
         const window = try BannerTestWindow.init(&host);
         defer window.deinit(&host);
         const banner = host.banner_hwnd.?;
-        const close_button = host.banner_buttons[@intFromEnum(BannerButton.dismiss)].?;
+        const close_button = host.banner_buttons[@backingInt(BannerButton.dismiss)].?;
 
         // Nothing to show: hidden, so F6 skips it.
         host.layoutBanner(window.content, window.content.top);
@@ -7959,7 +8171,7 @@ pub const Host = struct {
         try std.testing.expectEqual(@as(i32, 32), banner_rect.bottom - banner_rect.top);
         // A close button, nothing else.
         try std.testing.expect(bannerTestVisible(close_button));
-        try std.testing.expect(!bannerTestVisible(host.banner_buttons[@intFromEnum(BannerButton.primary)].?));
+        try std.testing.expect(!bannerTestVisible(host.banner_buttons[@backingInt(BannerButton.primary)].?));
         // Opaque to the pointer, unlike the hit-transparent child it was.
         const center_x: LPARAM = @divTrunc(banner_rect.left + banner_rect.right, 2);
         const center_y: LPARAM = @divTrunc(banner_rect.top + banner_rect.bottom, 2);
@@ -8009,6 +8221,65 @@ pub const Host = struct {
         try std.testing.expect(!bannerTestVisible(banner));
     }
 
+    test "a manual update retry reveals Install behind the previous check error" {
+        if (builtin.os.tag != .windows) return error.SkipZigTest;
+        var core_app: CoreApp = undefined;
+        var app: App = undefined;
+        var host: Host = undefined;
+        var session: TestSession = .{};
+        try session.init(.{
+            .core_app = &core_app,
+            .app = &app,
+            .hosts = &.{.{ .storage = &host, .register = true }},
+        });
+        defer session.deinit();
+        const window = try BannerTestWindow.init(&host);
+        defer window.deinit(&host);
+        host.layoutBanner(window.content, window.content.top);
+        const primary = host.banner_buttons[@backingInt(BannerButton.primary)].?;
+        defer if (app.update_notice) |*notice| {
+            notice.deinit(std.testing.allocator);
+            app.update_notice = null;
+        };
+
+        var busy: win32.UpdateCheckCompletion = .{
+            .alloc = std.testing.allocator,
+            .host_id = host.id,
+            .manual = true,
+            .release = .{
+                .version_text = @constCast("2.0.0"),
+                .release_url = @constCast("https://mirror.invalid/release"),
+            },
+            .action = .download,
+            .manual_kind = .err,
+            .manual_message = @constCast("Another update is in progress. Try again when it finishes."),
+        };
+        app.handleUpdateCheckCompletion(&busy);
+        try std.testing.expectEqualStrings(busy.manual_message.?, host.banner_text.?);
+        try std.testing.expect(!bannerTestVisible(primary));
+
+        // Background verification can change the notice under a persistent
+        // error. A manual retry may then replay that exact same notice.
+        var verified = busy;
+        verified.action = .install;
+        verified.manual_kind = .info;
+        verified.manual_message = null;
+        verified.manual = false;
+        app.handleUpdateCheckCompletion(&verified);
+        try std.testing.expectEqualStrings(busy.manual_message.?, host.banner_text.?);
+        verified.manual = true;
+        app.handleUpdateCheckCompletion(&verified);
+        try std.testing.expect(bannerTestVisible(primary));
+        try std.testing.expectEqual(chrome_layout.BannerActions.update_staged, host.bannerActions());
+
+        // A newer error in the same window still takes priority.
+        app.handleUpdateCheckCompletion(&busy);
+        try host.setBanner(.err, "Layout failed.");
+        app.handleUpdateCheckCompletion(&verified);
+        try std.testing.expectEqualStrings("Layout failed.", host.banner_text.?);
+        try std.testing.expect(!bannerTestVisible(primary));
+    }
+
     test "the update notice shows in the banner with its two buttons" {
         if (builtin.os.tag != .windows) return error.SkipZigTest;
 
@@ -8025,13 +8296,13 @@ pub const Host = struct {
         const window = try BannerTestWindow.init(&host);
         defer window.deinit(&host);
         const banner = host.banner_hwnd.?;
-        const primary = host.banner_buttons[@intFromEnum(BannerButton.primary)].?;
-        const dismiss = host.banner_buttons[@intFromEnum(BannerButton.dismiss)].?;
+        const primary = host.banner_buttons[@backingInt(BannerButton.primary)].?;
+        const dismiss = host.banner_buttons[@backingInt(BannerButton.dismiss)].?;
         host.layoutBanner(window.content, window.content.top);
 
         // Never press these here: Dismiss writes the real update state and
         // Open Release starts a browser.
-        app.update_notice = try UpdateNotice.init(std.testing.allocator, "1.3.200", "https://example.invalid/release", false);
+        app.update_notice = try UpdateNotice.init(std.testing.allocator, "1.3.200", "https://example.invalid/release", .open_release, "https://example.invalid/latest");
         defer {
             app.update_notice.?.deinit(std.testing.allocator);
             app.update_notice = null;
@@ -8042,20 +8313,43 @@ pub const Host = struct {
         try std.testing.expect(bannerTestVisible(dismiss));
         var name_buf: [256]u8 = undefined;
         try std.testing.expectEqualStrings(
-            "Update available: Najm 1.3.200 is ready on GitHub Releases.",
+            "Najm 1.3.200 is available on the release page.",
             bannerUiaName(@ptrCast(&host), 0, &name_buf),
         );
         try std.testing.expectEqualStrings(
-            "Open Release: Update available: Najm 1.3.200 is ready on GitHub Releases.",
-            bannerButtonUiaName(@ptrCast(&host), @intFromEnum(BannerButton.primary), &name_buf),
+            "Open Release: Najm 1.3.200 is available on the release page.",
+            bannerButtonUiaName(@ptrCast(&host), @backingInt(BannerButton.primary), &name_buf),
         );
-        try std.testing.expectEqualStrings("Dismiss update notice", bannerButtonUiaName(@ptrCast(&host), @intFromEnum(BannerButton.dismiss), &name_buf));
-        // A staged update offers Install instead, in the label and the name.
-        app.update_notice.?.staged = true;
+        try std.testing.expectEqualStrings("Dismiss update notice", bannerButtonUiaName(@ptrCast(&host), @backingInt(BannerButton.dismiss), &name_buf));
+        // Each transition changes both the visible label and the UIA name.
+        inline for (.{ UpdateNotice.Action.download, UpdateNotice.Action.cancel }) |action| {
+            app.update_notice.?.action = action;
+            try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral(comptime action.label()), host.bannerButtonLabel(.primary));
+            try std.testing.expect(std.mem.startsWith(u8, bannerButtonUiaName(@ptrCast(&host), @backingInt(BannerButton.primary), &name_buf), action.label()));
+        }
+        app.update_notice.?.action = .cancelling;
+        host.updateNoticeChanged(true);
+        try std.testing.expect(!bannerTestVisible(primary));
+        try std.testing.expect(bannerTestVisible(dismiss));
+        app.update_notice.?.action = .cancel;
+        host.updateNoticeChanged(true);
+        try std.testing.expect(bannerTestVisible(primary));
+        // Start a press on Cancel. Completion must disarm it before
+        // release. Never deliver a click to a live update action here.
+        _ = sys.SendMessageW(primary, c.WM_LBUTTONDOWN, 0, 0);
+        defer if (sys.GetCapture() == primary) {
+            _ = sys.ReleaseCapture();
+        };
+        try std.testing.expect(sys.GetCapture() == primary);
+        app.update_notice.?.action = .install;
+        host.updateNoticeChanged(true);
+        try std.testing.expect(sys.GetCapture() != primary);
+        _ = sys.SendMessageW(primary, c.WM_LBUTTONDBLCLK, 0, 0);
+        try std.testing.expect(sys.GetCapture() != primary);
         try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("Install"), host.bannerButtonLabel(.primary));
-        try std.testing.expect(std.mem.startsWith(u8, bannerButtonUiaName(@ptrCast(&host), @intFromEnum(BannerButton.primary), &name_buf), "Install: "));
+        try std.testing.expect(std.mem.startsWith(u8, bannerButtonUiaName(@ptrCast(&host), @backingInt(BannerButton.primary), &name_buf), "Install: "));
         try std.testing.expectEqual(chrome_layout.BannerActions.update_staged, host.bannerActions());
-        app.update_notice.?.staged = false;
+        app.update_notice.?.action = .open_release;
         // Updates never count down.
         try std.testing.expectEqual(@as(?u64, null), host.banner_expires_at);
 
@@ -8073,14 +8367,23 @@ pub const Host = struct {
         try host.setBanner(.info, "Layout saved.");
         try std.testing.expectEqual(chrome_layout.BannerActions.close, host.bannerActions());
         try std.testing.expect(!bannerTestVisible(primary));
-        try std.testing.expectEqualStrings("Close: Layout saved.", bannerButtonUiaName(@ptrCast(&host), @intFromEnum(BannerButton.dismiss), &name_buf));
+        try std.testing.expectEqualStrings("Close: Layout saved.", bannerButtonUiaName(@ptrCast(&host), @backingInt(BannerButton.dismiss), &name_buf));
         // UIA Invoke is posted: one that lands while an overlay hides the
         // banner does nothing.
         host.overlay_mode = .tab_title;
         bannerTestPress(&host, .dismiss);
         try std.testing.expectEqualStrings("Layout saved.", host.banner_text.?);
         host.overlay_mode = .none;
-        bannerTestPress(&host, .dismiss);
+        // An invocation for the previous message cannot dismiss its
+        // replacement. A fresh invocation must still work.
+        for ([_]bool{ true, false }) |replace| {
+            try std.testing.expect(bannerButtonUiaInvoke(@ptrCast(&host), @backingInt(BannerButton.dismiss)));
+            var queued: sys.MSG = undefined;
+            try std.testing.expect(sys.PeekMessageW(&queued, banner, c.WM_WINHOSTTY_BANNER_INVOKE, c.WM_WINHOSTTY_BANNER_INVOKE, c.PM_REMOVE) != 0);
+            if (replace) try host.setBanner(.info, "Saved again.");
+            _ = sys.DispatchMessageW(&queued);
+            if (replace) try std.testing.expectEqualStrings("Saved again.", host.banner_text.?);
+        }
         try std.testing.expectEqual(chrome_layout.BannerActions.update, host.bannerActions());
         try std.testing.expect(bannerTestVisible(banner));
         try std.testing.expect(bannerTestVisible(primary));
@@ -8102,9 +8405,9 @@ pub const Host = struct {
     /// no window yet).
     pub fn runOnPrivateDesktop(comptime body: anytype) !void {
         const Desktop = struct {
-            extern "user32" fn CreateDesktopW(name: [*:0]const u16, device: ?*anyopaque, mode: ?*anyopaque, flags: u32, access: u32, attributes: ?*anyopaque) callconv(.winapi) ?*anyopaque;
-            extern "user32" fn SetThreadDesktop(desktop: *anyopaque) callconv(.winapi) BOOL;
-            extern "user32" fn CloseDesktop(desktop: *anyopaque) callconv(.winapi) BOOL;
+            const CreateDesktopW = sys.CreateDesktopW;
+            const SetThreadDesktop = sys.SetThreadDesktop;
+            const CloseDesktop = sys.CloseDesktop;
             fn run(desktop: *anyopaque, result: *anyerror!void) void {
                 // This desktop's UI thread from its first statement (test 9 wants an
                 // entry's role scope first): the body's windows are made and
@@ -8215,7 +8518,7 @@ pub const Host = struct {
         try std.testing.expectEqual(@as(?u64, null), host.banner_expires_at);
         host.bannerPointerLeft();
         try std.testing.expect(host.banner_expires_at != null);
-        host.setHoveredButton(host.banner_buttons[@intFromEnum(BannerButton.dismiss)]);
+        host.setHoveredButton(host.banner_buttons[@backingInt(BannerButton.dismiss)]);
         try std.testing.expectEqual(@as(?u64, null), host.banner_expires_at);
         host.setHoveredButton(null);
         try std.testing.expect(host.banner_expires_at != null);
@@ -8311,8 +8614,8 @@ pub const Host = struct {
         host.refreshSurfaceVisibility();
 
         const name = std.unicode.utf8ToUtf16LeStringLiteral("NOCTTY_RENDERER_KEEP_NOTICES");
-        if (windows.kernel32.SetEnvironmentVariableW(name, std.unicode.utf8ToUtf16LeStringLiteral("1")) == 0) return lastError();
-        defer _ = windows.kernel32.SetEnvironmentVariableW(name, null);
+        if (sys.SetEnvironmentVariableW(name, std.unicode.utf8ToUtf16LeStringLiteral("1")) == 0) return lastError();
+        defer _ = sys.SetEnvironmentVariableW(name, null);
         try host.setBanner(.info, "OpenGL could not start.");
         bannerTestPaint(&host);
         if (build_config.renderer_test_tools) {
@@ -8990,6 +9293,7 @@ pub const Host = struct {
                     .role = .button,
                     .tag = i,
                     .name = &bannerButtonUiaName,
+                    .button_invoke = &bannerButtonUiaInvoke,
                 });
             }
         }
@@ -9038,7 +9342,50 @@ pub const Host = struct {
 
     pub const programConfirmOpen = overlay_session.HostControls.programConfirmOpen;
 
+    pub const confirmKeepsBody = overlay_session.HostControls.confirmKeepsBody;
+
     pub const cancelConfirmIfOwnedBy = overlay_session.HostControls.cancelConfirmIfOwnedBy;
+
+    pub fn setPendingLayoutSave(self: *Host, source_host_id: u32, owned_name: []u8) void {
+        self.clearPendingLayoutSave();
+        self.pending_layout_save = .{
+            .source_host_id = source_host_id,
+            .name = owned_name,
+        };
+    }
+
+    pub fn takePendingLayoutSave(self: *Host) ?PendingLayoutSave {
+        const pending = self.pending_layout_save;
+        self.pending_layout_save = null;
+        return pending;
+    }
+
+    pub fn clearPendingLayoutSave(self: *Host) void {
+        if (self.pending_layout_save) |pending| {
+            self.app.core_app.alloc.free(pending.name);
+            self.pending_layout_save = null;
+        }
+    }
+
+    pub fn promptSaveLayout(self: *Host) !void {
+        if (self.quick_terminal) {
+            if (self.overlay_mode != .none) {
+                self.hideOverlay();
+                try self.layout();
+            }
+            try self.setBanner(.err, "Named layouts save regular windows only.");
+            return;
+        }
+        if (self.overlay_mode == .save_layout) {
+            self.hideOverlay();
+            try self.layout();
+            return;
+        }
+        const source_host_id = self.id;
+        self.hideOverlay();
+        try self.showOverlay(.save_layout, null);
+        self.save_layout_source_host_id = source_host_id;
+    }
 
     pub fn overlayInitialText(self: *Host, mode: HostOverlayMode) ?[]const u8 {
         const surface = self.activeSurface() orelse return null;
@@ -9069,6 +9416,7 @@ pub const Host = struct {
                 const status = self.app.hostTabStatus(surface);
                 break :blk std.fmt.allocPrint(self.app.core_app.alloc, "{d}", .{status.index + 1}) catch null;
             },
+            .save_layout => null,
             // Confirm overlays don't carry editable text — the body is
             // held by `confirm_payload.body` and painted by the paint
             // branch. Returning null leaves the hidden EDIT empty.
@@ -9513,7 +9861,7 @@ pub const Host = struct {
         provider.* = self.createChromeUiaProvider(button, .{
             .ctx = @ptrCast(self),
             .role = .button,
-            .tag = @intFromEnum(action),
+            .tag = @backingInt(action),
             .name = &hostActionUiaName,
         });
     }
@@ -9552,7 +9900,7 @@ pub const Host = struct {
             if (tab.button_hwnd == button) return i;
         }
         const action = self.tabStripActionOf(button) orelse return null;
-        return self.tabs.items.len + @intFromEnum(action);
+        return self.tabs.items.len + @backingInt(action);
     }
 
     fn isTabStripActionButton(self: *const Host, button: HWND) bool {
@@ -9916,10 +10264,10 @@ pub const Host = struct {
         if (self.overflow_hwnd == child) return self.overflow_uia_provider;
         if (self.palette_button_hwnd == child) return self.palette_button_uia_provider;
         if (self.settings_button_hwnd == child) return self.settings_button_uia_provider;
-        if (self.bannerButtonOf(child)) |button| return self.banner_button_uia_providers[@intFromEnum(button)];
+        if (self.bannerButtonOf(child)) |button| return self.banner_button_uia_providers[@backingInt(button)];
         const surface = self.searchControlSurface(child) orelse return null;
         const role = surface.searchBarButtonRole(child) orelse return null;
-        return surface.search_bar_button_uia_providers[@intFromEnum(role)];
+        return surface.search_bar_button_uia_providers[@backingInt(role)];
     }
 
     pub const searchBarButtonRole = search_controls.HostControls.searchBarButtonRole;
@@ -10625,6 +10973,9 @@ pub const Host = struct {
 
     pub fn submitOverlay(self: *Host) !bool {
         _ = self.overlay_edit_hwnd orelse return false;
+        if (self.overlay_mode == .save_layout) {
+            return try self.submitSaveLayoutOverlay();
+        }
         const text = std.mem.trim(u8, try overlayEditText(self), " \t\r\n");
         // Confirm prompts must NOT take this path: their query EDIT is
         // hidden and always empty, so dismissing on "empty" would close
@@ -10689,6 +11040,7 @@ pub const Host = struct {
             .tab_title => {
                 try surface.setTabTitleOverride(if (text.len == 0) null else text);
             },
+            .save_layout => unreachable,
             .tab_overview => {
                 const requested = std.fmt.parseUnsigned(usize, text, 10) catch |err| {
                     log.warn("win32 tab overview invalid selection value={f} err={}", .{ internal_os.redact.bytes(text), err });
@@ -10714,6 +11066,25 @@ pub const Host = struct {
         try self.layout();
         try self.clearOverlayBanner();
         return true;
+    }
+
+    fn submitSaveLayoutOverlay(self: *Host) !bool {
+        const raw_name = try overlayEditText(self);
+        win32_layouts.validateName(raw_name) catch |err| {
+            const reason = win32_layouts.describeNameError(err);
+            try self.setBanner(.err, reason);
+            if (self.overlay_edit_uia_provider) |provider| {
+                win32_uia.events.raiseNotification(&provider.base, .action_aborted, reason);
+            }
+            return false;
+        };
+        const alloc = self.app.core_app.alloc;
+        const name = try alloc.dupe(u8, raw_name);
+        defer alloc.free(name);
+        const source_host_id = self.save_layout_source_host_id orelse self.id;
+        self.hideOverlay();
+        try self.layout();
+        return self.app.saveNamedLayoutFromPrompt(source_host_id, self, name);
     }
 
     pub fn shouldShowTabBar(self: *const Host) bool {
@@ -11314,7 +11685,7 @@ pub const Host = struct {
         var profiles = [_]windows_shell.Profile{.{ .kind = .powershell, .key = "chrome57-profile", .label = "PowerShell", .command = .{ .shell = "pwsh" } }};
         host.profiles = &profiles;
         defer host.profiles = null;
-        const key = try std.testing.allocator.dupeZ(u8, profiles[0].key);
+        const key = try std.testing.allocator.dupeSentinel(u8, profiles[0].key, 0);
         defer std.testing.allocator.free(key);
         app.launcher_quick_slot_keys[0] = key;
         defer app.launcher_quick_slot_keys[0] = null;
@@ -12918,8 +13289,10 @@ pub const Host = struct {
     /// (client coordinates), with the panes laid out in `content`.
     pub fn paneDividerAt(self: *Host, content: RECT, point: POINT) ?PaneDividers.Divider {
         const tab = self.paneDividerTab() orelse return null;
-        var fallback = std.heap.stackFallback(2048, self.app.core_app.alloc);
-        const alloc = fallback.get();
+        // 0.15's `stackFallback(2048, ...)`: 0.17's BufferFirstAllocator.
+        var fallback_buf: [2048]u8 = undefined;
+        var fallback: std.heap.BufferFirstAllocator = .init(&fallback_buf, self.app.core_app.alloc);
+        const alloc = fallback.allocator();
         var spatial = tab.tree.spatial(alloc) catch return null;
         defer spatial.deinit(alloc);
         return PaneDividers.hitTest(
@@ -13181,8 +13554,10 @@ pub const Host = struct {
         const along = paneDividerAlong(drag.layout, point);
         const same_content = paneDividerSameRect(content, drag.anchor_content);
         const ratio = if (same_content and along == drag.press_along and drag.anchor_along == drag.press_along) drag.start_ratio else ratio: {
-            var fallback = std.heap.stackFallback(2048, self.app.core_app.alloc);
-            const alloc = fallback.get();
+            // 0.15's `stackFallback(2048, ...)`: 0.17's BufferFirstAllocator.
+            var fallback_buf: [2048]u8 = undefined;
+            var fallback: std.heap.BufferFirstAllocator = .init(&fallback_buf, self.app.core_app.alloc);
+            const alloc = fallback.allocator();
             var spatial = tab.tree.spatial(alloc) catch return;
             defer spatial.deinit(alloc);
             const area = paneDividerArea(content);
@@ -13224,8 +13599,10 @@ pub const Host = struct {
         const now = tab.tree.nodes[handle.idx()].split.ratio;
         defer tab.tree.resizeInPlace(handle, now);
         tab.tree.resizeInPlace(handle, ratio);
-        var fallback = std.heap.stackFallback(2048, self.app.core_app.alloc);
-        const alloc = fallback.get();
+        // 0.15's `stackFallback(2048, ...)`: 0.17's BufferFirstAllocator.
+        var fallback_buf: [2048]u8 = undefined;
+        var fallback: std.heap.BufferFirstAllocator = .init(&fallback_buf, self.app.core_app.alloc);
+        const alloc = fallback.allocator();
         var spatial = tab.tree.spatial(alloc) catch return null;
         defer spatial.deinit(alloc);
         const area = paneDividerArea(content);
@@ -13266,8 +13643,10 @@ pub const Host = struct {
     /// Where the divider at `handle` sits in `content`, along its axis.
     fn paneDividerPosition(self: *Host, tab: *Tab, handle: SplitTreeSurface.Node.Handle, content: RECT) ?i32 {
         if (builtin.is_test and self.test_pane_divider_lookup_fails) return null;
-        var fallback = std.heap.stackFallback(2048, self.app.core_app.alloc);
-        const alloc = fallback.get();
+        // 0.15's `stackFallback(2048, ...)`: 0.17's BufferFirstAllocator.
+        var fallback_buf: [2048]u8 = undefined;
+        var fallback: std.heap.BufferFirstAllocator = .init(&fallback_buf, self.app.core_app.alloc);
+        const alloc = fallback.allocator();
         var spatial = tab.tree.spatial(alloc) catch return null;
         defer spatial.deinit(alloc);
         const found = PaneDividers.divider(&tab.tree, spatial, paneDividerArea(content), handle, 0) orelse return null;
@@ -13471,8 +13850,9 @@ pub const Host = struct {
                 entry.view.syncContentScaleToHostDpi();
             }
         } else {
-            var spatial = try active_tab.tree.spatial(self.app.core_app.alloc);
-            defer spatial.deinit(self.app.core_app.alloc);
+            const alloc = if (builtin.is_test) self.test_layout_alloc orelse self.app.core_app.alloc else self.app.core_app.alloc;
+            var spatial = try active_tab.tree.spatial(alloc);
+            defer spatial.deinit(alloc);
             const has_multi_panes = active_tab.leafCount() > 1;
             // Panes already on screen are placed before the hidden ones are
             // shown: leaving a zoom, the zoomed pane shrinks to its slot first,
@@ -13568,6 +13948,7 @@ test "win32 overlayTextNeedsRefill refills on a tab switch and keeps typing othe
     try std.testing.expect(!overlayTextNeedsRefill(.search, one, two));
     try std.testing.expect(!overlayTextNeedsRefill(.command_palette, one, two));
     try std.testing.expect(!overlayTextNeedsRefill(.tab_overview, one, two));
+    try std.testing.expect(!overlayTextNeedsRefill(.save_layout, one, two));
 }
 
 test "win32 buildHostAwareBaseTitle prefixes host tab position" {
@@ -13778,9 +14159,9 @@ test "win32 settings patch persists a palette theme selection" {
     defer pending.deinit();
     try Host.setConfigTheme(&pending, "0x96f");
 
-    var edited: std.StaticBitSet(std.enums.values(ConfigKey).len) = .initEmpty();
-    edited.set(@intFromEnum(ConfigKey.theme));
-    var patched: std.ArrayListUnmanaged(u8) = .{};
+    var edited: std.StaticBitSet(std.enums.values(ConfigKey).len) = .empty;
+    edited.set(@backingInt(ConfigKey.theme));
+    var patched: std.ArrayListUnmanaged(u8) = .empty;
     defer patched.deinit(testing.allocator);
     try patchOrAppendEdits(
         testing.allocator,
@@ -13835,8 +14216,8 @@ test "win32 a palette theme preview drops the startup launch-layout it parses ag
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "preview-theme", .data = "background = #102030\n" });
-    const theme = try tmp.dir.realpathAlloc(alloc, "preview-theme");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "preview-theme", .data = "background = #102030\n" });
+    const theme = try tmp.dir.realPathFileAlloc(std.testing.io, "preview-theme", alloc);
     defer alloc.free(theme);
 
     // What `loadPaletteThemeConfig` has before it finishes: the command line,
@@ -13849,7 +14230,14 @@ test "win32 a palette theme preview drops the startup launch-layout it parses ag
     try preview.loadIter(alloc, &args);
     var running = try configpkg.Config.default(alloc);
     defer running.deinit();
+    running.@"auto-update" = .off;
+    running.@"auto-update-channel" = .stable;
+    running.@"auto-update-feed-url" = "https://mirror.example/latest";
     try Host.finishPaletteThemeConfig(&preview, &running, theme);
+    try std.testing.expectEqual(configpkg.Config.AutoUpdate.off, preview.@"auto-update".?);
+    try std.testing.expect(preview.@"auto-update-channel" == .stable);
+    try std.testing.expectEqualStrings(running.@"auto-update-feed-url".?, preview.@"auto-update-feed-url".?);
+    try std.testing.expect(running.@"auto-update-feed-url".?.ptr != preview.@"auto-update-feed-url".?.ptr);
     // The theme loaded, so `finalize` replayed the command line over it.
     try std.testing.expectEqual(@as(u8, 0x10), preview.background.r);
     // `swapRuntimeConfigFromPalette` installs this as the app config, which
@@ -13862,8 +14250,8 @@ test "win32 a palette theme preview keeps the running profile definitions until 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "preview-theme", .data = "background = #102030\n" });
-    const theme = try tmp.dir.realpathAlloc(alloc, "preview-theme");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "preview-theme", .data = "background = #102030\n" });
+    const theme = try tmp.dir.realPathFileAlloc(std.testing.io, "preview-theme", alloc);
     defer alloc.free(theme);
 
     // The running config, which the hosts' lists were built from.
@@ -14349,13 +14737,20 @@ const PaletteCapacityTest = struct {
         host.profiles = try windows_shell.cloneProfiles(app.core_app.alloc, &profile_list);
         host.profiles_complete = true;
 
-        // A full recent-action list, of distinct commands.
+        // A full recent-action list, of distinct commands the palette lists
+        // (`catalog.listsAction`: not `open_config:new_window`).
         const snap = host.paletteSnapshot();
         defer app.palette_mru = @splat(null);
         var recent: usize = 0;
+        var listed_commands: usize = 0;
+        for (snap.cvals) |cval| {
+            if (win32_palette.catalog.listsAction(std.mem.span(cval.action))) listed_commands += 1;
+        }
+        try std.testing.expect(listed_commands < snap.commands.len);
         for (snap.cvals) |cval| {
             if (recent == app.palette_mru.len) break;
             const action = std.mem.span(cval.action);
+            if (!win32_palette.catalog.listsAction(action)) continue;
             for (app.palette_mru[0..recent]) |slot| {
                 if (std.mem.eql(u8, slot.?, action)) break;
             } else {
@@ -14388,7 +14783,7 @@ const PaletteCapacityTest = struct {
         try std.testing.expectEqual(tabs, kinds.get(.tab));
         try std.testing.expectEqual(tabs * panes_per_tab, kinds.get(.pane));
         try std.testing.expectEqual((tabs - 1) * 4, transfers);
-        try std.testing.expectEqual(snap.commands.len + transfers, kinds.get(.action));
+        try std.testing.expectEqual(listed_commands + transfers, kinds.get(.action));
         try std.testing.expectEqual(profiles, kinds.get(.profile));
         try std.testing.expectEqual(std.enums.values(win32_settings.SettingField).len, kinds.get(.setting));
         try std.testing.expectEqual(@as(usize, win32_palette.catalog.reviewed_help.len), kinds.get(.help));

@@ -201,7 +201,7 @@ pub fn menuChar(wParam: WPARAM, lParam: LPARAM) ?LRESULT {
 /// A shared key makes the letter select instead of run, which is never
 /// what a menu row with one obvious key means.
 pub fn duplicateMnemonic(items: []const Item) ?u8 {
-    var seen = std.StaticBitSet(256).initEmpty();
+    var seen: std.StaticBitSet(256) = .empty;
     for (items) |item| {
         const key = std.ascii.toLower(mnemonicOf(item.label) orelse continue);
         if (seen.isSet(key)) return key;
@@ -411,8 +411,8 @@ const Session = struct {
         self.small_font = sys.CreateFontIndirectW(&lf);
 
         const win32 = @import("../win32.zig");
-        var glyphs: [@typeInfo(Icon).@"enum".fields.len + 2]u16 = undefined;
-        inline for (@typeInfo(Icon).@"enum".fields, 0..) |field, i| glyphs[i] = field.value;
+        var glyphs: [@typeInfo(Icon).@"enum".field_names.len + 2]u16 = undefined;
+        inline for (@typeInfo(Icon).@"enum".field_values, 0..) |value, i| glyphs[i] = value;
         glyphs[glyphs.len - 2] = glyph_check;
         glyphs[glyphs.len - 1] = glyph_chevron;
         self.icon_font = win32.createIconFontWithGlyphs(&win32.titlebar_icon_faces, &glyphs, self.metrics.icon_px).font;
@@ -516,7 +516,7 @@ const Session = struct {
 
         // Icon, or the check mark in its place.
         if (self.icon_font) |icon_font| {
-            const glyph: ?u16 = if (entry.item.checked) glyph_check else if (entry.item.icon) |i| @intFromEnum(i) else null;
+            const glyph: ?u16 = if (entry.item.checked) glyph_check else if (entry.item.icon) |i| @backingInt(i) else null;
             if (glyph) |g| {
                 const color = if (entry.item.checked and !disabled) style.accent else if (selected and !disabled) style.text else quiet;
                 drawGlyphSized(hdc, icon_font, g, .{ .left = layout.icon_left, .top = rect.top, .right = layout.icon_left + self.metrics.icon_px, .bottom = rect.bottom }, color);

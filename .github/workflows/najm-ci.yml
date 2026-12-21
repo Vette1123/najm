@@ -25,11 +25,16 @@ jobs:
 
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.15.2
+          version: 0.17.1
+
+      # The build root and Zig's global cache must sit on one drive.
+      - name: Keep Zig's cache on the workspace drive
+        shell: pwsh
+        run: '"ZIG_GLOBAL_CACHE_DIR=$env:GITHUB_WORKSPACE\.zig-global-cache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append'
 
       - name: Zig test suite
         shell: pwsh
-        run: zig build test -Demit-test-exe=true -Dcustom-shaders=true --summary all
+        run: zig build test -Demit-test-exe=true -Dcustom-shaders=true -Dtest-shards=4 --summary all --test-timeout 240s
 
       - name: Build najm.exe
         shell: pwsh
