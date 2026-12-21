@@ -240,8 +240,8 @@ pub const Stage = enum {
 /// presents it with focus.
 pub fn advance(host: *Host, comptime at: Stage) !(if (at == .before_show) bool else void) {
     const pending = if (host.pending_start) |*start| start else return error.NoWindowStart;
-    std.debug.assert(pending.reached == null or @intFromEnum(pending.reached.?) < @intFromEnum(at));
-    std.debug.assert(@intFromEnum(at) < @intFromEnum(Stage.restore_placed) or pending.plan.kind == .restore);
+    std.debug.assert(pending.reached == null or @backingInt(pending.reached.?) < @backingInt(at));
+    std.debug.assert(@backingInt(at) < @backingInt(Stage.restore_placed) or pending.plan.kind == .restore);
     const last: Stage = if (pending.plan.kind == .restore) .restore_complete else .after_show;
     defer {
         if (at == last) host.pending_start = null;
@@ -705,7 +705,7 @@ fn setInitialSize(host: *Host, pane: *Surface, size: apprt.action.InitialSize) !
         .height = @intCast(size.height),
     };
     const hwnd = host.hwnd orelse return;
-    if (host.hold_initial_size) return;
+    if (!size.resize_window or host.hold_initial_size) return;
     if (host.top_level.isFullscreen() or sys.IsZoomed(hwnd) != 0 or paneCount(host) != 1) return;
     const client_size = scaleInitialClientSize(pane.metrics.default_client_size.?, pane.content_scale);
     try resizeClientArea(host, client_size.width, client_size.height);
@@ -2211,8 +2211,8 @@ const ForwardedKeysTest = struct {
     /// `--window-position-x/y` at (`x`, `y`), formatted into `buf`.
     fn placedAt(buf: *[2][32]u8, x: i32, y: i32) ![2][:0]const u8 {
         return .{
-            try std.fmt.bufPrintZ(&buf[0], "--window-position-x={d}", .{x}),
-            try std.fmt.bufPrintZ(&buf[1], "--window-position-y={d}", .{y}),
+            try std.mem.printSentinel(&buf[0], "--window-position-x={d}", .{x}, 0),
+            try std.mem.printSentinel(&buf[1], "--window-position-y={d}", .{y}, 0),
         };
     }
 
@@ -4058,16 +4058,16 @@ test "win32 a light/dark change and its reload apply each window's opacity once,
             const alloc = std.testing.allocator;
             var tmp = std.testing.tmpDir(.{});
             defer tmp.cleanup();
-            try tmp.dir.writeFile(.{ .sub_path = "light", .data = "background-opacity = 0.6\nsplit-divider-color = #102030\n" });
-            try tmp.dir.writeFile(.{ .sub_path = "dark", .data = "background-opacity = 0.8\nsplit-divider-color = #405060\n" });
-            const light = try tmp.dir.realpathAlloc(alloc, "light");
+            try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "light", .data = "background-opacity = 0.6\nsplit-divider-color = #102030\n" });
+            try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "dark", .data = "background-opacity = 0.8\nsplit-divider-color = #405060\n" });
+            const light = try tmp.dir.realPathFileAlloc(std.testing.io, "light", alloc);
             defer alloc.free(light);
-            const dark = try tmp.dir.realpathAlloc(alloc, "dark");
+            const dark = try tmp.dir.realPathFileAlloc(std.testing.io, "dark", alloc);
             defer alloc.free(dark);
             const text = try std.fmt.allocPrint(alloc, "theme = light:{s},dark:{s}\nwindow-theme = system\n", .{ light, dark });
             defer alloc.free(text);
-            try tmp.dir.writeFile(.{ .sub_path = "config", .data = text });
-            const path = try tmp.dir.realpathAlloc(alloc, "config");
+            try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config", .data = text });
+            const path = try tmp.dir.realPathFileAlloc(std.testing.io, "config", alloc);
             defer alloc.free(path);
             const loaded = try load(alloc, path);
             app.config.deinit();
@@ -4454,6 +4454,7 @@ test "win32 an initial size resizes a window of one pane that is neither zoomed 
             const Case = struct { size: apprt.action.InitialSize, zoomed: bool = false, fullscreen: bool = false, panes: usize = 1 };
             for ([_]Case{
                 .{ .size = .{ .width = 500, .height = 300 } },
+                .{ .size = .{ .width = 510, .height = 310, .resize_window = false } },
                 .{ .size = .{ .width = 520, .height = 320 }, .zoomed = true },
                 .{ .size = .{ .width = 540, .height = 340 }, .fullscreen = true },
                 .{ .size = .{ .width = 560, .height = 360 }, .panes = 2 },
@@ -4464,7 +4465,7 @@ test "win32 an initial size resizes a window of one pane that is neither zoomed 
                 const before = try ForwardedKeysTest.clientSize(hwnd);
                 try std.testing.expect(try perform(host, pane, .initial_size, case.size));
                 try std.testing.expectEqual(@as(?apprt.SurfaceSize, .{ .width = case.size.width, .height = case.size.height }), pane.metrics.default_client_size);
-                const resizes = !case.zoomed and !case.fullscreen and case.panes == 1;
+                const resizes = case.size.resize_window and !case.zoomed and !case.fullscreen and case.panes == 1;
                 const expected = if (resizes) scaleInitialClientSize(pane.metrics.default_client_size.?, pane.content_scale) else before;
                 try std.testing.expectEqual(expected, try ForwardedKeysTest.clientSize(hwnd));
                 if (case.zoomed) _ = sys.ShowWindow(hwnd, c.SW_RESTORE);

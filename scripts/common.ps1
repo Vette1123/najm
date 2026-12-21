@@ -22,7 +22,6 @@ function Get-WindowsSignedRuntimePayloads {
     return @(
         'najm/najm.com',
         'najm/najm.exe',
-        'najm/ghostty-vt.dll',
         'najm/noctty-terminal-handoff-proxy.dll'
     )
 }

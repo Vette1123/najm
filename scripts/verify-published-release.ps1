@@ -15,6 +15,9 @@ param(
 
     [switch]$PassThru,
 
+    # Only for re-verifying historical assets during promotion or staging.
+    [switch]$AllowLegacySigner,
+
     # Explicit opt-in for read-only verification of historical prereleases.
     [switch]$AllowPrerelease
 )
@@ -184,9 +187,10 @@ try {
         else { Write-Host 'Manifest: anchored to the supplied run-summary digest.' }
     }
 
-    $allowedPins = @(Get-UpdaterPublisherSpkiPins -SourcePath (Join-Path $candidateDataRoot 'src/update/github_releases.zig'))
-    if ($allowedPins.Count -eq 0) { throw 'Updater publisher-pin allowlist is empty.' }
-    $trustSelfSigned = ([string]$env:WINDOWS_CODESIGN_TRUST_SELF_SIGNED).Trim().ToLowerInvariant() -in @('true', '1', 'yes', 'on')
+    $updaterSource = Join-Path $candidateDataRoot 'src/update/github_releases.zig'
+    $trustSelfSigned = $AllowLegacySigner -or
+        ([string]$env:WINDOWS_CODESIGN_TRUST_SELF_SIGNED).Trim().ToLowerInvariant() -in @('true', '1', 'yes', 'on')
+    $signingPolicy = Get-ReleaseSigningPolicy -Version $Version -SourcePath $updaterSource -TrustSelfSigned $trustSelfSigned
     $requiresBundledConpty = [version]$Version -ge $firstBundledConptyVersion
     $conptyPin = if ($requiresBundledConpty) {
         Get-Content -LiteralPath (Join-Path $candidateDataRoot 'dist/windows/conpty-redist.json') -Raw | ConvertFrom-Json
@@ -253,14 +257,12 @@ try {
         $signatureEvidence.Add((Assert-ReleaseSignature `
             -Path (Join-Path $DownloadDirectory $setupName) `
             -Label "Setup $architecture" `
-            -AllowedPins $allowedPins `
-            -TrustSelfSigned $trustSelfSigned))
+            @signingPolicy))
         if ($requiresPortableManifests) {
             $signatureEvidence.Add((Assert-ReleaseSignature `
                 -Path (Join-Path $DownloadDirectory $manifestName) `
                 -Label "Portable manifest $architecture" `
-                -AllowedPins $allowedPins `
-                -TrustSelfSigned $trustSelfSigned))
+                @signingPolicy))
         }
 
         $extractDirectory = Join-Path $DownloadDirectory "extract-$architecture"
@@ -310,8 +312,7 @@ try {
                 $signatureEvidence.Add((Assert-ReleaseSignature `
                     -Path $binaryPath `
                     -Label "$relativePath $architecture" `
-                    -AllowedPins $allowedPins `
-                    -TrustSelfSigned $trustSelfSigned))
+                    @signingPolicy))
                 continue
             }
 
@@ -348,11 +349,7 @@ try {
         throw "Published release must contain exactly $expectedSignatureCount verified Authenticode signatures; found $($signatureEvidence.Count)."
     }
 
-    $thumbprints = @($signatureEvidence | ForEach-Object { $_.Thumbprint } | Sort-Object -Unique)
-    $pins = @($signatureEvidence | ForEach-Object { $_.SpkiSha256 } | Sort-Object -Unique)
-    if ($thumbprints.Count -ne 1 -or $pins.Count -ne 1) {
-        throw "Published release files are not signed by one consistent certificate (thumbprints=$($thumbprints -join ', '); pins=$($pins -join ', '))."
-    }
+    $signer = Assert-ConsistentReleaseSigner -Evidence $signatureEvidence
 
     $attestationSummary = if ($verifyAttestations) {
         "$attestationEvidenceCount provenance attestations"
@@ -360,7 +357,7 @@ try {
         "provenance not required before v$firstAttestedVersion"
     }
     if ($PassThru) { [pscustomobject]@{ Verified=$true; Tag=$tag } }
-    Write-Host "Published release verification: PASS ($tag, $($assets.Count) assets, $attestationSummary, $($signatureEvidence.Count) signed files, SPKI $($pins[0]))" -ForegroundColor Green
+    Write-Host "Published release verification: PASS ($tag, $($assets.Count) assets, $attestationSummary, $($signatureEvidence.Count) signed files, $signer)" -ForegroundColor Green
 }
 finally {
     if ($createdTempDirectory -and (Test-Path -LiteralPath $DownloadDirectory)) {

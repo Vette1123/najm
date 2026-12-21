@@ -69,6 +69,7 @@ const imeWindowForms = win32.imeWindowForms;
 const input = @import("../../input.zig");
 const inspectorChromeVisible = win32.inspectorChromeVisible;
 const internal_os = @import("../../os/main.zig");
+const global = @import("../../global.zig");
 const isAutomaticSshCommandTitle = win32.isAutomaticSshCommandTitle;
 const isHighContrastActive = win32.isHighContrastActive;
 const lParamBits = win32.lParamBits;
@@ -140,6 +141,7 @@ const surfaceDropPayloadCallback = win32.surfaceDropPayloadCallback;
 const surfaceWindowStyle = win32.surfaceWindowStyle;
 const surface_presentation = @import("surface_presentation.zig");
 const sys = @import("sys.zig");
+const wgl = @import("wgl.zig");
 const terminal = @import("../../terminal/main.zig");
 const terminalAccessibilityCapture = win32.terminalAccessibilityCapture;
 const terminalAccessibilityDeferProviderRelease = win32.terminalAccessibilityDeferProviderRelease;
@@ -157,6 +159,7 @@ const win32_paste_protection = @import("../win32_paste_protection.zig");
 const win32_program_status = @import("../win32_program_status.zig");
 const win32_scrollbar_geometry = @import("../win32_scrollbar_geometry.zig");
 const win32_shell = @import("../win32_shell.zig");
+const win32_surface_drop = @import("../win32_surface_drop.zig");
 const win32_surface_drop_target = @import("../win32_surface_drop_target.zig");
 const win32_taskbar_progress = @import("../win32_taskbar_progress.zig");
 const win32_terminal_accessibility = @import("../win32_terminal_accessibility.zig");
@@ -494,7 +497,11 @@ pub const Surface = struct {
     /// of this terminal (`Host.tabBackground`). Only this terminal's own
     /// config sets it (`setTabBackground`); background colors a program sets
     /// at run time (OSC 11) are not followed.
-    tab_background: u32 = colorRefFromConfig(std.meta.fieldInfo(configpkg.Config, .background).defaultValue().?),
+    tab_background: u32 = colorRefFromConfig(default_background: {
+        // 0.17's fieldInfo gives the attributes, whose defaultValue takes the type.
+        const info = std.meta.fieldInfo(configpkg.Config, .background);
+        break :default_background info.attrs.defaultValue(info.type).?;
+    }),
     scrollbar_config: configpkg.Config.Scrollbar = .system,
     secure_input: bool = false,
     secure_input_ever_engaged: bool = false,
@@ -575,8 +582,8 @@ pub const Surface = struct {
     search_bar_case_hwnd: ?HWND = null,
     search_bar_word_hwnd: ?HWND = null,
     search_bar_close_hwnd: ?HWND = null,
-    search_bar_button_prev_procs: [6]?*const anyopaque = [_]?*const anyopaque{null} ** 6,
-    search_bar_button_uia_providers: [6]?*win32_uia.ChromeControlProvider = [_]?*win32_uia.ChromeControlProvider{null} ** 6,
+    search_bar_button_prev_procs: [6]?*const anyopaque = @as([6]?*const anyopaque, @splat(null)),
+    search_bar_button_uia_providers: [6]?*win32_uia.ChromeControlProvider = @as([6]?*win32_uia.ChromeControlProvider, @splat(null)),
     search_bar_prev_placement: ChildPlacement = .{},
     search_bar_next_placement: ChildPlacement = .{},
     search_bar_regex_placement: ChildPlacement = .{},
@@ -754,6 +761,7 @@ pub const Surface = struct {
             app.core_app.alloc,
             @ptrCast(self),
             &surfaceDropPayloadCallback,
+            &Surface.dropFilePathStyle,
         );
         errdefer {
             self.drop_target.?.deinit();
@@ -1104,7 +1112,7 @@ pub const Surface = struct {
                 // title, and a button with a UIA provider for the new tab.
                 // `syncTabButtons` cannot make the button here, since the
                 // test executable has no manifest for the layered chrome.
-                surface.title = try surface.app.core_app.alloc.dupeZ(u8, "PKG-05");
+                surface.title = try surface.app.core_app.alloc.dupeSentinel(u8, "PKG-05", 0);
                 const owner = surface.host.?;
                 const tab = &owner.tabs.items[owner.tabs.items.len - 1];
                 tab.button_hwnd = sys.CreateWindowExW(
@@ -1510,7 +1518,7 @@ pub const Surface = struct {
 
         self.undo_stack.discardExpired(self.app.undoCutoffTimestampMs());
         const captured = captured: {
-            self.core_surface.renderer_state.mutex.lock();
+            self.core_surface.renderer_state.mutex.lockUncancelable();
             defer self.core_surface.renderer_state.mutex.unlock();
             break :captured .{
                 .bytes = try captureTerminalUndoStateBytes(
@@ -1550,7 +1558,7 @@ pub const Surface = struct {
         var restored: RestoredTerminalUndoState = .{};
 
         {
-            self.core_surface.renderer_state.mutex.lock();
+            self.core_surface.renderer_state.mutex.lockUncancelable();
             defer self.core_surface.renderer_state.mutex.unlock();
             restored = restoreTerminalUndoState(
                 self.core_surface.renderer_state.terminal,
@@ -1610,7 +1618,7 @@ pub const Surface = struct {
         switch (kind) {
             .clear_screen => {
                 {
-                    self.core_surface.renderer_state.mutex.lock();
+                    self.core_surface.renderer_state.mutex.lockUncancelable();
                     defer self.core_surface.renderer_state.mutex.unlock();
                     if (self.core_surface.io.terminal.screens.active_key == .alternate) return false;
                 }
@@ -1631,7 +1639,7 @@ pub const Surface = struct {
                 };
                 var scrollbar: terminal.Scrollbar = .zero;
                 {
-                    self.core_surface.renderer_state.mutex.lock();
+                    self.core_surface.renderer_state.mutex.lockUncancelable();
                     defer self.core_surface.renderer_state.mutex.unlock();
                     scrollbar = self.core_surface.renderer_state.terminal.screens.active.pages.scrollbar();
                 }
@@ -1659,7 +1667,7 @@ pub const Surface = struct {
     fn canReapplyUndoableAction(self: *Surface, kind: win32_undo.Kind) bool {
         switch (kind) {
             .clear_screen => {
-                self.core_surface.renderer_state.mutex.lock();
+                self.core_surface.renderer_state.mutex.lockUncancelable();
                 defer self.core_surface.renderer_state.mutex.unlock();
                 return self.core_surface.io.terminal.screens.active_key != .alternate;
             },
@@ -1799,12 +1807,135 @@ pub const Surface = struct {
         return clipboard_type == .standard;
     }
 
+    /// Core's clipboard read (`Surface.startClipboardRequest`). Started means
+    /// it was served, here before this returns; a request it does not serve
+    /// was not started.
     pub fn clipboardRequest(
         self: *Surface,
         clipboard_type: apprt.Clipboard,
         state: apprt.ClipboardRequest,
-    ) !bool {
-        if (clipboard_type != .standard) return false;
+    ) !apprt.ClipboardReadResult {
+        // Windows has no selection or primary clipboard.
+        if (clipboard_type != .standard) return .unsupported;
+        switch (state) {
+            .paste, .osc_52_read => {},
+            // Upstream 1.4's Kitty clipboard protocol (OSC 5522): a user's
+            // paste into a program that turned paste events on (mode 5522),
+            // and the program's read that follows it.
+            .list => return try self.sendPasteEvent(state),
+            .kitty_read => return try self.serveKittyClipboardRead(state),
+            // A program's OSC 5522 write is not served yet: core answers it
+            // ENOSYS. OSC 52 writes never come here (setClipboard).
+            .kitty_write, .osc_52_write => return .unsupported,
+        }
+        return if (try self.clipboardRequestStarted(state)) .started else .unavailable;
+    }
+
+    /// The clipboard a Kitty paste event and a program's Kitty read take
+    /// their types (and text) from: the system clipboard, or in a test build
+    /// the App's stand-in (`App.test_clipboard_source`), never the real
+    /// clipboard, which the window station shares with the user. With no
+    /// stand-in a test build's read fails, as `clipboardRequestStarted`'s
+    /// does.
+    fn kittyClipboardSource(self: *const Surface) !ClipboardSource {
+        if (comptime builtin.is_test) return self.app.test_clipboard_source orelse error.TestClipboardUnavailable;
+        return system_clipboard;
+    }
+
+    /// A user's paste into a program that turned on Kitty paste events
+    /// (mode 5522), which core asks for as `.list` instead of `.paste`: the
+    /// program gets a paste event naming the clipboard's types
+    /// (`ClipboardSource.mimes`) and a one-time password for the read that
+    /// follows (`serveKittyClipboardRead`). No clipboard data is read. As in
+    /// upstream's GTK and macOS runtimes, the event is sent even when the
+    /// clipboard holds nothing this can serve, and the paste counts as done.
+    fn sendPasteEvent(self: *Surface, state: apprt.ClipboardRequest) !apprt.ClipboardReadResult {
+        // A user's paste, as `.paste` is.
+        self.noteProgramInput();
+        const source = try self.kittyClipboardSource();
+        self.core_surface.completeClipboardRequest(state, .{
+            .available = source.mimes(),
+        }) catch |err| {
+            log.warn("mode 5522 paste event failed err={}", .{err});
+        };
+        return .started;
+    }
+
+    /// A program's Kitty clipboard protocol (OSC 5522) read, served before
+    /// this returns, as upstream's GTK and macOS runtimes serve it: the
+    /// clipboard's text for a text type it asks for
+    /// (`terminal.clipboard.isTextMime`), and the type listing
+    /// (`ClipboardSource.mimes`) when it asks for one. Nothing else is
+    /// served: no other format, and never copied files. The read that
+    /// follows a paste event carries that event's one-time password, so it
+    /// arrives granted and needs no prompt.
+    fn serveKittyClipboardRead(self: *Surface, state: apprt.ClipboardRequest) !apprt.ClipboardReadResult {
+        const kitty = state.kitty_read;
+        // A read that would ask first (`clipboard-read = ask`, no grant from
+        // a paste event or a remembered answer, a data type asked for; core's
+        // test in `completeClipboardRequest`): Win32 has no prompt for one
+        // yet, so it is not served and core answers ENOSYS. Decided before
+        // the clipboard is read, as for an OSC 52 read that would be
+        // declined.
+        if (self.core_surface.config.clipboard_read == .ask and
+            !kitty.granted and
+            !terminal.kitty.clipboard.readPromptExempt(kitty.mimes.len))
+        {
+            return .unsupported;
+        }
+
+        const wants_text = for (kitty.mimes) |mime| {
+            if (terminal.clipboard.isTextMime(mime)) break true;
+        } else false;
+        // Nothing asked for can be served and no listing either: core
+        // answers with no data, which is how the protocol says unavailable.
+        if (!wants_text and !kitty.list) return .unavailable;
+
+        const alloc = self.app.core_app.alloc;
+        // Text only: a program's read never takes copied files. A test build
+        // never opens the real clipboard (`clipboardRequestStarted`).
+        const contents: ClipboardContents = if (!wants_text)
+            .none
+        else if (comptime builtin.is_test)
+            try selectClipboardContents(alloc, false, .windows, try self.kittyClipboardSource())
+        else
+            try self.readClipboard(false, .windows);
+        const text: ?[:0]u8 = switch (contents) {
+            .none => null,
+            .text => |held| held,
+            .files => |paths| files: {
+                alloc.free(paths);
+                break :files null;
+            },
+        };
+        defer if (text) |held| alloc.free(held);
+
+        if (text == null and !kitty.list) return .unavailable;
+        const source = try self.kittyClipboardSource();
+        const available: []const []const u8 = if (kitty.list) source.mimes() else &.{};
+        var served: [1]terminal.clipboard.Content = undefined;
+        const served_len: usize = if (text) |held| len: {
+            served[0] = .{ .mime = "text/plain", .data = held };
+            break :len 1;
+        } else 0;
+
+        self.core_surface.completeClipboardRequest(state, .{
+            .contents = served[0..served_len],
+            .available = available,
+        }) catch |err| switch (err) {
+            // Core would ask first after all, and kept the request: answered
+            // as above (ENOSYS).
+            error.UnauthorizedPaste => return .unsupported,
+            // Past its prompt test core owns the request and freed it, so it
+            // counts as served; returning the error would free it again.
+            else => log.warn("kitty clipboard read failed err={}", .{err}),
+        };
+        return .started;
+    }
+
+    /// The Win32 clipboard read behind `clipboardRequest`, true when the
+    /// request was served.
+    fn clipboardRequestStarted(self: *Surface, state: apprt.ClipboardRequest) !bool {
         // A paste, from any key, menu or palette; a program's own read is not.
         if (state == .paste) self.noteProgramInput();
         // A program's read that would only be declined does not read the
@@ -1818,16 +1949,18 @@ pub const Surface = struct {
 
         // Only a user's paste takes copied files; a program's read is text.
         const include_files = state == .paste;
+        const file_path_style = if (include_files) self.filePathStyle() else .windows;
         // A test build never opens the real clipboard, which the window
         // station shares with the user: with no stand-in the read fails.
         const contents = if (comptime builtin.is_test)
             try selectClipboardContents(
                 self.app.core_app.alloc,
                 include_files,
+                file_path_style,
                 self.app.test_clipboard_source orelse return error.TestClipboardUnavailable,
             )
         else
-            try self.readClipboard(include_files);
+            try self.readClipboard(include_files, file_path_style);
         return self.completeClipboardRead(state, contents);
     }
 
@@ -1864,8 +1997,11 @@ pub const Surface = struct {
             // as Windows Terminal does. A program's OSC 52 read gets the
             // empty reply below and never an empty paste.
             .paste => return try self.core_surface.completeClipboardPasteWithoutText(),
-            .osc_52_read => try self.app.core_app.alloc.dupeZ(u8, ""),
+            .osc_52_read => try self.app.core_app.alloc.dupeSentinel(u8, "", 0),
             .osc_52_write => unreachable,
+            // Served by `sendPasteEvent` and `serveKittyClipboardRead`, or
+            // never started (`clipboardRequest`).
+            .kitty_read, .kitty_write, .list => return false,
         };
         defer self.app.core_app.alloc.free(str);
 
@@ -1874,11 +2010,30 @@ pub const Surface = struct {
             return try self.core_surface.completeClipboardPasteWithoutText();
         }
 
-        self.core_surface.completeClipboardRequest(
-            state,
-            str,
-            false,
-        ) catch |err| switch (err) {
+        // Text that reads differently from what runs (a bidi override, a C1
+        // control, a hidden tag) asks first even when the paste is
+        // bracketed, which `clipboard-paste-bracketed-safe` trusts: the
+        // brackets keep the shell from running it early, not the user from
+        // misreading it. Read from the same config core's gate reads, so
+        // `clipboard-paste-protection = false` turns both off. Accept goes
+        // through `surfaceConfirmPasteAccept`, past core's gate too.
+        if (state == .paste and self.core_surface.config.clipboard_paste_protection) {
+            if (win32_paste_protection.inspectClipboardText(str)) |verdict| {
+                log.info("clipboard paste flagged severity={s} reason={s}", .{
+                    @tagName(verdict.severity),
+                    verdict.reason,
+                });
+                self.requestPasteConfirm(state, str, verdict.reason) catch |err| {
+                    std.log.warn("paste confirm dispatch failed err={}", .{err});
+                    return false;
+                };
+                return true;
+            }
+        }
+
+        self.core_surface.completeClipboardRequest(state, .{
+            .contents = &.{.{ .mime = "text/plain", .data = str }},
+        }) catch |err| switch (err) {
             error.UnsafePaste,
             error.UnauthorizedPaste,
             => {
@@ -1886,8 +2041,11 @@ pub const Surface = struct {
                 // `str` into surface-owned storage so the local
                 // `text` lifetime doesn't need to span the async
                 // gap. On accept `surfaceConfirmPasteAccept` calls
-                // `completeClipboardRequest(state, …, true)`.
-                self.requestPasteConfirm(state, str) catch |inner| {
+                // `completeClipboardRequest(state, …, true)`. A user's
+                // paste says why core's gate stopped it; a program's
+                // read names its tab instead.
+                const reason: ?[]const u8 = if (state == .paste) win32_paste_protection.coreGateVerdict(str).reason else null;
+                self.requestPasteConfirm(state, str, reason) catch |inner| {
                     std.log.warn("paste confirm dispatch failed err={}", .{inner});
                     return false;
                 };
@@ -1944,14 +2102,16 @@ pub const Surface = struct {
         }
     }
 
-    pub fn defaultTermioEnv(self: *const Surface) !std.process.EnvMap {
-        var env = try internal_os.getEnvMap(self.app.core_app.alloc);
+    pub fn defaultTermioEnv(self: *const Surface) !std.process.Environ.Map {
+        // The process environment, as 0.15's `internal_os.getEnvMap` read it
+        // on Windows (its Flatpak arm is Linux's).
+        var env = try global.environ().createMap(self.app.core_app.alloc);
         errdefer env.deinit();
 
         if (env.get("USERPROFILE") == null) {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
-            if (try internal_os.windows.knownFolderPathUtf8(
-                &internal_os.windows.FOLDERID_Profile,
+            if (try internal_os.windows_ext.knownFolderPathUtf8(
+                &internal_os.windows_ext.FOLDERID_Profile,
                 &buf,
             )) |profile| {
                 try env.put("USERPROFILE", profile);
@@ -1960,8 +2120,8 @@ pub const Surface = struct {
 
         if (env.get("LOCALAPPDATA") == null) {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
-            if (try internal_os.windows.knownFolderPathUtf8(
-                &internal_os.windows.FOLDERID_LocalAppData,
+            if (try internal_os.windows_ext.knownFolderPathUtf8(
+                &internal_os.windows_ext.FOLDERID_LocalAppData,
                 &buf,
             )) |local_appdata| {
                 try env.put("LOCALAPPDATA", local_appdata);
@@ -1969,6 +2129,14 @@ pub const Surface = struct {
         }
 
         return env;
+    }
+
+    /// The app-wide render device's options, which core `Surface.init` asks
+    /// for: nothing on Windows, where each pane's renderer makes its own GPU
+    /// context (`renderer.Device`).
+    pub fn renderDeviceOptions(self: *const Surface) !rendererpkg.Device.Options {
+        _ = self;
+        return .{};
     }
 
     pub fn redrawInspector(self: *Surface) void {
@@ -2140,6 +2308,17 @@ pub const Surface = struct {
     }
 
     pub fn makeGLContextCurrent(self: *Surface) !void {
+        return self.makeGLContextCurrentCapturing(null);
+    }
+
+    /// `makeGLContextCurrent`, also giving the failing `wglMakeCurrent`'s
+    /// whole Win32 code (the DWORD) through `native`. With `native`, the
+    /// thread's last error is cleared right before the call, so a driver that
+    /// fails without setting one reports 0, not a code an earlier call left;
+    /// the code is read at the failing call, since the startup record and
+    /// `unexpectedError` that follow can overwrite it. Without `native`
+    /// (every frame), the calls are `makeGLContextCurrent`'s own.
+    fn makeGLContextCurrentCapturing(self: *Surface, native: ?*u32) !void {
         const hdc = self.hdc orelse {
             recordOpenGLStartupError(.make_current, error.NoDeviceContext);
             return error.NoDeviceContext;
@@ -2153,11 +2332,58 @@ pub const Surface = struct {
             return;
         }
 
+        if (native != null) sys.SetLastError(0);
         if (sys.wglMakeCurrent(hdc, hglrc) == 0) {
-            const err = windows.kernel32.GetLastError();
+            // The whole DWORD, for `native`: an ICD's code such as 0xC0072054
+            // keeps the facility bits that tell it from opengl32's. Zig
+            // 0.17.1's `Win32Error` is an `enum(u32)`, so the startup record
+            // and `unexpectedError` take the same whole code, as the
+            // per-frame path's std `GetLastError` gave them.
+            const code = sys.GetLastError();
+            if (native) |out| out.* = code;
+            const err: windows.Win32Error = @fromBackingInt(code);
             recordOpenGLStartupWin32Failure(.make_current, err);
             return windows.unexpectedError(err);
         }
+    }
+
+    /// `makeGLContextCurrent` for the core renderer's teardown
+    /// (`OpenGL.prepareSurfaceDeinit`, from core `Surface.deinit` and from a
+    /// failed core `Surface.init`). Besides `makeGLContextCurrent`'s calls it
+    /// reads the thread's current context and DC first (read again inside;
+    /// nothing runs between) and clears the thread's last error right before
+    /// `wglMakeCurrent`. When the rebind fails it logs one error line, in a
+    /// release build too, with the failing call's Win32 code and the state
+    /// that could explain it: which context this thread had current before
+    /// the call, whether the DC, context and window are there, whether the
+    /// window is visible and has a parent, and the DC's pixel format against
+    /// the one this pane set. Numbers, booleans and a fixed three-word tag
+    /// only (AGENTS.md "Logging").
+    pub fn makeGLContextCurrentForTeardown(self: *Surface) !void {
+        const context_before = contextBefore(sys.wglGetCurrentContext(), self.hglrc);
+        const dc_before_ours = self.hdc != null and sys.wglGetCurrentDC() == self.hdc;
+        var native: u32 = 0;
+        self.makeGLContextCurrentCapturing(&native) catch |err| {
+            const hwnd = self.hwnd;
+            const is_window = if (hwnd) |handle| sys.IsWindow(handle) != 0 else false;
+            log.err(
+                "win32 GL teardown rebind failed win32_error=0x{x} context_before={s} dc_before_ours={} hdc={} hglrc={} hwnd={} is_window={} visible={} has_parent={} pixel_format={d} pixel_format_set={d}",
+                .{
+                    native,
+                    @tagName(context_before),
+                    dc_before_ours,
+                    self.hdc != null,
+                    self.hglrc != null,
+                    hwnd != null,
+                    is_window,
+                    is_window and sys.IsWindowVisible(hwnd.?) != 0,
+                    is_window and sys.GetParent(hwnd.?) != null,
+                    if (self.hdc) |hdc| wgl.getPixelFormat(hdc) else 0,
+                    if (self.gl_pixel_format) |format| format.index else 0,
+                },
+            );
+            return err;
+        };
     }
 
     pub fn clearGLContextCurrent(self: *Surface) void {
@@ -2189,7 +2415,7 @@ pub const Surface = struct {
         if (sys.wglMakeCurrent(null, null) == 0) {
             log.warn(
                 "win32 wglMakeCurrent(null, null) failed during GL teardown err={}",
-                .{windows.kernel32.GetLastError()},
+                .{std.os.windows.GetLastError()},
             );
             return false;
         }
@@ -2200,8 +2426,8 @@ pub const Surface = struct {
         const hdc = self.hdc orelse return error.NoDeviceContext;
         _ = self.hglrc orelse return error.NoOpenGLContext;
 
-        if (sys.SwapBuffers(hdc) == 0) {
-            const err = windows.kernel32.GetLastError();
+        if (wgl.swapBuffers(hdc) == 0) {
+            const err = std.os.windows.GetLastError();
             return windows.unexpectedError(err);
         }
         self.noteSuccessfulPresent();
@@ -2308,12 +2534,12 @@ pub const Surface = struct {
                 owner.refreshSurfaceVisibility();
                 for (surfaces) |surface| {
                     const queue = surface.core_surface.io.mailbox.spsc.queue;
-                    const message = queue.pop() orelse return error.MissingVisibilitySignal;
+                    const message = queue.pop(std.testing.io) orelse return error.MissingVisibilitySignal;
                     try std.testing.expectEqual(expected, message.pty_visibility);
-                    try std.testing.expect(queue.pop() == null);
+                    try std.testing.expect(queue.pop(std.testing.io) == null);
                 }
                 owner.refreshSurfaceVisibility();
-                for (surfaces) |surface| try std.testing.expect(surface.core_surface.io.mailbox.spsc.queue.pop() == null);
+                for (surfaces) |surface| try std.testing.expect(surface.core_surface.io.mailbox.spsc.queue.pop(std.testing.io) == null);
             }
             fn request(surface: *Surface, visible: bool) !void {
                 try surface.core_surface.handleMessage(.{ .window_visibility = visible });
@@ -2397,10 +2623,10 @@ pub const Surface = struct {
         }
         const Queue = struct {
             fn expectNext(surface: *Surface) !termio.Message {
-                return surface.core_surface.io.mailbox.spsc.queue.pop() orelse error.MissingPtyMessage;
+                return surface.core_surface.io.mailbox.spsc.queue.pop(std.testing.io) orelse error.MissingPtyMessage;
             }
             fn expectEmpty(surface: *Surface) !void {
-                try std.testing.expect(surface.core_surface.io.mailbox.spsc.queue.pop() == null);
+                try std.testing.expect(surface.core_surface.io.mailbox.spsc.queue.pop(std.testing.io) == null);
             }
         };
 
@@ -2537,6 +2763,10 @@ pub const Surface = struct {
         const mode: HostOverlayMode = switch (kind) {
             .surface => .surface_title,
             .tab => .tab_title,
+            // Upstream 1.4's window-title prompt: Win32 has no window title
+            // override to prompt for, and `App.performAction` answers it
+            // false before it gets here.
+            .window => return,
         };
         if (host.overlay_mode == mode) {
             host.hideOverlay();
@@ -2547,6 +2777,11 @@ pub const Surface = struct {
         defer if (initial) |value| self.app.core_app.alloc.free(value);
         host.hideOverlay();
         try host.showOverlay(mode, initial);
+    }
+
+    pub fn promptSaveLayout(self: *Surface) !void {
+        const host = self.host orelse return;
+        try host.promptSaveLayout();
     }
 
     pub fn toggleCommandPalette(self: *Surface) !bool {
@@ -2933,7 +3168,7 @@ pub const Surface = struct {
         const alloc = self.app.core_app.alloc;
         var render_state: terminal.RenderState = .empty;
         defer render_state.deinit(alloc);
-        self.core_surface.renderer_state.mutex.lock();
+        self.core_surface.renderer_state.mutex.lockUncancelable();
         render_state.update(
             alloc,
             self.core_surface.renderer_state.terminal,
@@ -3038,7 +3273,7 @@ pub const Surface = struct {
         const parent = self.hwnd orelse return error.NoSurfaceWindow;
         var rect: RECT = undefined;
         if (sys.GetClientRect(parent, &rect) == 0) {
-            return windows.unexpectedError(windows.kernel32.GetLastError());
+            return windows.unexpectedError(std.os.windows.GetLastError());
         }
 
         self.quick_select_hwnd = sys.CreateWindowExW(
@@ -3054,7 +3289,7 @@ pub const Surface = struct {
             null,
             self.app.hinstance,
             null,
-        ) orelse return windows.unexpectedError(windows.kernel32.GetLastError());
+        ) orelse return windows.unexpectedError(std.os.windows.GetLastError());
         const hwnd = self.quick_select_hwnd.?;
         _ = sys.SetWindowLongPtrW(
             hwnd,
@@ -3070,7 +3305,7 @@ pub const Surface = struct {
             _ = sys.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
             _ = sys.DestroyWindow(hwnd);
             self.quick_select_hwnd = null;
-            return windows.unexpectedError(windows.kernel32.GetLastError());
+            return windows.unexpectedError(std.os.windows.GetLastError());
         }
     }
 
@@ -3225,7 +3460,7 @@ pub const Surface = struct {
 
         var render_state: terminal.RenderState = .empty;
         defer render_state.deinit(alloc);
-        self.core_surface.renderer_state.mutex.lock();
+        self.core_surface.renderer_state.mutex.lockUncancelable();
         render_state.update(
             alloc,
             self.core_surface.renderer_state.terminal,
@@ -3252,7 +3487,7 @@ pub const Surface = struct {
         const alloc = self.app.core_app.alloc;
         const session = if (self.quick_select_session) |*value| value else return;
         if (index >= session.scan.matches.len) return;
-        const payload = try alloc.dupeZ(u8, session.scan.matchText(index));
+        const payload = try alloc.dupeSentinel(u8, session.scan.matchText(index), 0);
         defer alloc.free(payload);
 
         // Re-verify against the LIVE viewport before acting.
@@ -3297,12 +3532,18 @@ pub const Surface = struct {
                         @tagName(verdict.severity),
                         verdict.reason,
                     });
-                    try self.requestPasteConfirm(.paste, payload);
+                    try self.requestPasteConfirm(.{ .paste = .standard }, payload, verdict.reason);
                     return;
                 }
             }
-            self.core_surface.completeClipboardRequest(.paste, payload, false) catch |err| switch (err) {
-                error.UnsafePaste, error.UnauthorizedPaste => try self.requestPasteConfirm(.paste, payload),
+            self.core_surface.completeClipboardRequest(.{ .paste = .standard }, .{
+                .contents = &.{.{ .mime = "text/plain", .data = payload }},
+            }) catch |err| switch (err) {
+                error.UnsafePaste, error.UnauthorizedPaste => try self.requestPasteConfirm(
+                    .{ .paste = .standard },
+                    payload,
+                    win32_paste_protection.coreGateVerdict(payload).reason,
+                ),
                 else => return err,
             };
             return;
@@ -4351,7 +4592,25 @@ pub const Surface = struct {
         self.positionImeWindow();
     }
 
-    // Must route through formatFilePayload + surfaceDropPayloadCallback so paste protection applies.
+    /// How dropped or copied file paths (CF_HDROP) should be translated and
+    /// quoted for this pane's shell.
+    pub fn filePathStyle(self: *const Surface) win32_surface_drop.FilePathStyle {
+        if (!self.core_initialized) return .windows;
+        if (self.core_surface.launchesWsl()) {
+            return .{ .wsl = .{ .distro = self.core_surface.wslDistro() } };
+        }
+        if (self.launch_profile_key) |key| {
+            if (windows_shell.storedProfileKeyEquals(key, "git-bash")) return .msys;
+        }
+        return .windows;
+    }
+
+    pub fn dropFilePathStyle(ctx: *anyopaque) win32_surface_drop.FilePathStyle {
+        const self: *const Surface = @ptrCast(@alignCast(ctx));
+        return self.filePathStyle();
+    }
+
+    // Must route through formatFilePayloadForStyle + surfaceDropPayloadCallback so paste protection applies.
     pub fn handleDropFiles(self: *Surface, wParam: WPARAM) void {
         // `WM_DROPFILES` transfers ownership of the `HDROP` to us on every
         // path, so claim it before any early return.
@@ -4361,7 +4620,7 @@ pub const Surface = struct {
         if (!self.core_initialized) return;
 
         const alloc = self.app.core_app.alloc;
-        const payload = win32_ole.extractHdrop(alloc, hDrop, .{}) catch |err| {
+        const payload = win32_ole.extractHdrop(alloc, hDrop, .{}, self.filePathStyle()) catch |err| {
             log.warn("win32 drop files format failed err={}", .{err});
             return;
         };
@@ -4400,7 +4659,7 @@ pub const Surface = struct {
         defer role_scope.exit();
         var mutex: rendererpkg.StateMutex = .{};
         var surface: Surface = .{ .app = undefined, .core_initialized = true };
-        surface.core_surface.io.terminal = try terminal.Terminal.init(std.testing.allocator, .{ .cols = 10, .rows = 10 });
+        surface.core_surface.io.terminal = try terminal.Terminal.init(std.testing.io, std.testing.allocator, .{ .cols = 10, .rows = 10 });
         defer surface.core_surface.io.terminal.deinit(std.testing.allocator);
         surface.core_surface.mouse = .{ .link_point = .{ .x = 4, .y = 4 } };
         surface.core_surface.renderer_state = .{
@@ -4896,6 +5155,24 @@ pub const Surface = struct {
         return win32_program_status.taskbarReport(self.program_status.root());
     }
 
+    /// What this surface adds to its window's taskbar button whichever tab
+    /// is in front: the same headline its tab's badge shows
+    /// (`tabStatusHeadline`), so a status the badge no longer shows, seen or
+    /// ended, no longer colors the button. `progress-style = false` keeps it
+    /// off the taskbar as it does the surface's own bar.
+    ///
+    /// A pane that reports nothing answers without its core config: a new
+    /// pane is in its tab, and so in every window-wide sync, while
+    /// `core_surface.init` runs (its actions reach the host's chrome), and
+    /// the config is not there yet. A status can only come from a running
+    /// core.
+    pub fn taskbarAttention(self: *const Surface) win32_program_status.TaskbarAttention {
+        const attention = win32_program_status.TaskbarAttention.none.note(.of(self.program_status.headline()));
+        if (attention == .none) return .none;
+        if (!self.core_surface.config.progress_style) return .none;
+        return attention;
+    }
+
     pub fn applyCursor(self: *Surface) bool {
         if (!self.mouse_visible) {
             _ = sys.SetCursor(null);
@@ -4935,11 +5212,16 @@ pub const Surface = struct {
     /// cancel `surfaceConfirmPasteCancel` frees the payload and, only for
     /// an explicit OSC 52 read cancellation, sends an empty response.
     ///
+    /// `reason` is why the gate stopped a user's paste
+    /// (`win32_paste_protection.Verdict.reason`), which the prompt says; a
+    /// program's read names the tab that asked instead and passes null.
+    ///
     /// Queues a non-modal clipboard confirmation.
     pub fn requestPasteConfirm(
         self: *Surface,
         request: apprt.ClipboardRequest,
         data: []const u8,
+        reason: ?[]const u8,
     ) !void {
         const host = self.host orelse return error.NoHost;
         const alloc = self.app.core_app.alloc;
@@ -4948,17 +5230,8 @@ pub const Surface = struct {
         const program_request = request == .osc_52_read;
         if (program_request) try self.declineProgramRequest();
 
-        // Defensive: clear any leftover op before queuing a new one so
-        // the destructor can't see a mixed state.
-        if (self.pending_clipboard_op) |*old| old.deinit(alloc);
-        self.pending_clipboard_op = null;
-
-        const data_copy = try alloc.dupeZ(u8, data);
-        // Single errdefer — if showConfirm fails we free the buffer
-        // and leave `pending_clipboard_op` untouched (still null from
-        // the defensive clear above). Committing the op BEFORE
-        // showConfirm would produce a double-free if the operation
-        // committed successfully and a later setup step failed.
+        // An open prompt still needs its pending op if any of this fails.
+        const data_copy = try alloc.dupeSentinel(u8, data, 0);
         errdefer alloc.free(data_copy);
 
         var words: confirm_text.Words = .{};
@@ -4969,14 +5242,14 @@ pub const Surface = struct {
         const asked: confirm_text.Clipboard = if (program_request)
             .{ .program = .{ .request = .read, .contents = data, .asked_by = self.tabRef() } }
         else
-            .{ .user_paste = data };
+            .{ .user_paste = .{ .contents = data, .reason = reason } };
         const prompt = try words.clipboard(alloc, asked);
         try host.showConfirm(prompt, surfaceConfirmPasteAccept, surfaceConfirmPasteCancel, self);
 
-        // showConfirm succeeded — the callback is registered and
-        // fires async on user action (Enter / Esc / click), never
-        // synchronously inside this call. Commit the pending op now
-        // so the callback can pick it up.
+        // showConfirm dismisses the previous prompt synchronously. Its
+        // cancel callback normally cleared the old op. Drain any leftover
+        // only now, before installing the op the new prompt will answer.
+        if (self.pending_clipboard_op) |*old| old.deinit(alloc);
         self.pending_clipboard_op = .{ .paste = .{
             .request = request,
             .data = data_copy,
@@ -5014,9 +5287,9 @@ pub const Surface = struct {
             alloc.free(owned);
         }
         for (contents) |content| {
-            const mime_copy = try alloc.dupeZ(u8, content.mime);
+            const mime_copy = try alloc.dupeSentinel(u8, content.mime, 0);
             errdefer alloc.free(mime_copy);
-            const data_copy = try alloc.dupeZ(u8, content.data);
+            const data_copy = try alloc.dupeSentinel(u8, content.data, 0);
             // Both dupes succeeded — commit atomically into owned[]
             // and advance filled. The per-iter mime errdefer goes
             // out of scope without firing.
@@ -5098,18 +5371,33 @@ pub const Surface = struct {
     /// What the clipboard holds: its text, else (for `include_files`) the
     /// paths of copied files, else nothing. An open failure is an error, never
     /// an empty clipboard.
-    fn readClipboard(self: *Surface, include_files: bool) !ClipboardContents {
+    fn readClipboard(
+        self: *Surface,
+        include_files: bool,
+        file_path_style: win32_surface_drop.FilePathStyle,
+    ) !ClipboardContents {
         if (!openClipboard(self.hwnd)) return lastError();
         defer _ = sys.CloseClipboard();
 
-        return try selectClipboardContents(self.app.core_app.alloc, include_files, system_clipboard);
+        return try selectClipboardContents(
+            self.app.core_app.alloc,
+            include_files,
+            file_path_style,
+            system_clipboard,
+        );
     }
 
-    /// The open system clipboard, for `selectClipboardContents`.
+    /// The system clipboard, for `selectClipboardContents` (open) and
+    /// `ClipboardSource.mimes` (open or not).
     const system_clipboard: ClipboardSource = .{
         .text = &readOpenClipboardText,
         .hdrop = &readOpenClipboardHdrop,
+        .has_text = &clipboardHasText,
     };
+
+    fn clipboardHasText() bool {
+        return sys.IsClipboardFormatAvailable(c.CF_UNICODETEXT) != 0;
+    }
 
     fn readOpenClipboardHdrop() ?*anyopaque {
         if (sys.IsClipboardFormatAvailable(c.CF_HDROP) == 0) return null;
@@ -5269,7 +5557,7 @@ pub const Surface = struct {
             if (!deleted) {
                 log.warn(
                     "win32 wglDeleteContext failed during surface teardown err={}",
-                    .{windows.kernel32.GetLastError()},
+                    .{std.os.windows.GetLastError()},
                 );
             }
             // Drop our reference either way. The Surface is freed moments
@@ -5287,7 +5575,7 @@ pub const Surface = struct {
             if (!released) {
                 log.warn(
                     "win32 ReleaseDC failed during surface teardown had_hwnd={} err={}",
-                    .{ self.hwnd != null, windows.kernel32.GetLastError() },
+                    .{ self.hwnd != null, std.os.windows.GetLastError() },
                 );
             }
             self.hdc = null;
@@ -5301,6 +5589,26 @@ pub const Surface = struct {
         self.hwnd = null;
     }
 };
+
+/// Which GL context the calling thread had current before a rebind: none,
+/// the pane's own, or another (another pane's).
+const ContextBefore = enum { none, this, other };
+
+fn contextBefore(current: HGLRC, ours: HGLRC) ContextBefore {
+    const context = current orelse return .none;
+    return if (context == ours) .this else .other;
+}
+
+test "win32 a GL teardown rebind names the context current before it" {
+    var own: u8 = 0;
+    var other: u8 = 0;
+    try std.testing.expectEqual(ContextBefore.none, contextBefore(null, &own));
+    try std.testing.expectEqual(ContextBefore.none, contextBefore(null, null));
+    try std.testing.expectEqual(ContextBefore.this, contextBefore(&own, &own));
+    try std.testing.expectEqual(ContextBefore.other, contextBefore(&other, &own));
+    // A pane whose context is gone has none of its own to be current.
+    try std.testing.expectEqual(ContextBefore.other, contextBefore(&other, null));
+}
 
 test "win32 a terminal text copy prepares its data before it empties the clipboard" {
     const Fake = clipboard_write.Fake;
@@ -5783,8 +6091,8 @@ test "win32 destroyGL records a teardown stage only when the cleanup succeeded" 
     // on this thread, so that boundary genuinely holds.
     {
         const sub_path = "teardown-failed.jsonl";
-        try tmp.dir.writeFile(.{ .sub_path = sub_path, .data = "" });
-        const path = try tmp.dir.realpathAlloc(alloc, sub_path);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = sub_path, .data = "" });
+        const path = try tmp.dir.realPathFileAlloc(std.testing.io, sub_path, alloc);
         defer alloc.free(path);
 
         surface.* = uninitializedInertStorage(Surface);
@@ -5795,7 +6103,7 @@ test "win32 destroyGL records a teardown stage only when the cleanup succeeded" 
 
         surface.destroyGL();
 
-        const contents = try tmp.dir.readFileAlloc(alloc, sub_path, 16 * 1024);
+        const contents = try tmp.dir.readFileAlloc(std.testing.io, sub_path, alloc, .limited(16 * 1024));
         defer alloc.free(contents);
         try std.testing.expect(
             std.mem.indexOf(u8, contents, "\"stage\":\"wgl_context_unbound\"") != null,
@@ -5815,8 +6123,8 @@ test "win32 destroyGL records a teardown stage only when the cleanup succeeded" 
     // so the fail-closed rule does not break the ordinary teardown path.
     {
         const sub_path = "teardown-released.jsonl";
-        try tmp.dir.writeFile(.{ .sub_path = sub_path, .data = "" });
-        const path = try tmp.dir.realpathAlloc(alloc, sub_path);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = sub_path, .data = "" });
+        const path = try tmp.dir.realPathFileAlloc(std.testing.io, sub_path, alloc);
         defer alloc.free(path);
 
         const class = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
@@ -5846,7 +6154,7 @@ test "win32 destroyGL records a teardown stage only when the cleanup succeeded" 
 
         surface.destroyGL();
 
-        const contents = try tmp.dir.readFileAlloc(alloc, sub_path, 16 * 1024);
+        const contents = try tmp.dir.readFileAlloc(std.testing.io, sub_path, alloc, .limited(16 * 1024));
         defer alloc.free(contents);
         try std.testing.expect(
             std.mem.indexOf(u8, contents, "\"stage\":\"dc_released\"") != null,
@@ -5886,7 +6194,7 @@ test "isolated: Win32 surface key demand records the key-message options read fr
         defer role.exit();
         var mutex: rendererpkg.StateMutex = .{};
         var surface: Surface = .{ .app = undefined, .core_initialized = true };
-        var term = try terminal.Terminal.init(testing.allocator, .{ .cols = 10, .rows = 3 });
+        var term = try terminal.Terminal.init(std.testing.io, testing.allocator, .{ .cols = 10, .rows = 3 });
         defer term.deinit(testing.allocator);
         surface.core_surface.renderer_state = .{ .mutex = &mutex, .terminal = &term };
 

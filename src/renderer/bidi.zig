@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const windows = std.os.windows;
+const windows_ext = @import("../os/windows_ext.zig");
 const Allocator = std.mem.Allocator;
 const Cell = @import("../terminal/main.zig").page.Cell;
 
@@ -277,22 +278,26 @@ const ScriptItemizeFn = *const fn (
     count: *c_int,
 ) callconv(.winapi) windows.HRESULT;
 
-var script_itemize: ?ScriptItemizeFn = null;
-var script_itemize_once = std.once(loadScriptItemize);
+/// Resolved per thread: a second load only adds a reference to the module.
+threadlocal var script_itemize: ?ScriptItemizeFn = null;
+threadlocal var script_itemize_tried = false;
 
 fn scriptItemize() ?ScriptItemizeFn {
-    script_itemize_once.call();
+    if (!script_itemize_tried) {
+        script_itemize_tried = true;
+        loadScriptItemize();
+    }
     return script_itemize;
 }
 
 /// From System32 only, and kept until the process exits.
 fn loadScriptItemize() void {
-    const module = windows.kernel32.LoadLibraryExW(
+    const module = windows_ext.kernel32.LoadLibraryExW(
         std.unicode.utf8ToUtf16LeStringLiteral("usp10.dll"),
         null,
         0x00000800, // LOAD_LIBRARY_SEARCH_SYSTEM32
     ) orelse return;
-    const proc = windows.kernel32.GetProcAddress(module, "ScriptItemize") orelse return;
+    const proc = windows_ext.GetProcAddress(module, "ScriptItemize") orelse return;
     script_itemize = @ptrCast(@alignCast(proc));
 }
 
