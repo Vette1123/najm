@@ -692,8 +692,9 @@ fn lastWord(text: []const u8) []const u8 {
 /// braces would otherwise desync the counter. Handles the backtick escape
 /// inside double quotes.
 ///
-/// Quote and paren state deliberately reset per line — `integration.ps1`
-/// contains no here-strings. The end-of-script depth assertions in the test
+/// Quote and paren state deliberately reset per line — the one here-string in
+/// `integration.ps1` (C#) keeps its braces and quotes balanced for that. The
+/// end-of-script depth assertions in the test
 /// below are the tripwire if that ever stops holding.
 const BraceTracker = struct {
     stack: [64]BraceKind = undefined,
@@ -927,7 +928,7 @@ test "integration.ps1 honours the injected block scope" {
     }
     // Guard the guard: if either scan stops matching, everything above turns
     // vacuous. These are the live counts; bump them when the script grows.
-    try std.testing.expectEqual(@as(usize, 24), declarations);
+    try std.testing.expectEqual(@as(usize, 25), declarations);
     try std.testing.expectEqual(@as(usize, 11), top_level_variables);
     // Unbalanced braces here mean the tracker desynced (an unterminated
     // string, a here-string, nesting past the stack), which would silently
@@ -987,6 +988,7 @@ test "integration.ps1 honours the injected block scope" {
         "__ghostty_ssh_wrapper_is_ours",
         "__ghostty_install_alias",
         "__ghostty_retire_legacy_hooks",
+        "__ghostty_install_suggestions",
     }) |name| {
         var buf: [96]u8 = undefined;
         const decl = try std.fmt.bufPrint(&buf, "\nfunction global:{s} {{", .{name});
@@ -1808,8 +1810,8 @@ test "integration.ps1 changes only with its revision" {
     // to the revision and SHA-256 it now has, which puts the question of
     // whether to bump in front of the author and the reviewer; it cannot judge
     // whether the change needed one.
-    const pinned_revision: u32 = 3;
-    const pinned_sha256 = "368318f8f1a140f3c938afbf5346304c07f5a79f3e06b52901a5dc7efc9d5788";
+    const pinned_revision: u32 = 4;
+    const pinned_sha256 = "5bd7693b89bae8e70cf20c6c49594e70e61be6535c42a89fb501f10d469f1a13";
     const hex = std.fmt.bytesToHex(integration_script_sha256, .lower);
     try std.testing.expectEqual(@as(?u32, pinned_revision), scriptRevision(integration_script));
     try std.testing.expectEqualStrings(pinned_sha256, &hex);

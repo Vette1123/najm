@@ -1,6 +1,6 @@
 # Noctty shell integration for PowerShell 5.1+ / pwsh 7+
 # Emits OSC 133 (command marking) and OSC 7 (current working directory) sequences.
-# noctty-integration-revision: 3
+# noctty-integration-revision: 4
 #   Raise it when a change must not be undone by an older noctty that shares
 #   the installed copy; see src/apprt/win32_powershell_install.zig.
 #
@@ -1106,6 +1106,184 @@ function global:__ghostty_install_alias {
     Set-Alias -Name $Name -Value $Target -Scope Global -Force -ErrorAction Ignore -Confirm:$false -WhatIf:$false -Verbose:$false
 }
 
+# ── Every matching suggestion in the list view (Najm) ────────────────────
+# PSReadLine compiles its limits in: at most 10 history rows, and a list at
+# most 10 rows tall however tall the pane is. Only the total (50) leaves room.
+# Results from a predictor plugin fill that total, so this registers one that
+# returns the history matches PSReadLine leaves out, in PSReadLine's own order,
+# and raises the list's height to what the pane fits. The arrows scroll to the
+# rest. PSReadLine keeps the first 3 history rows, and this adds up to 47.
+#
+# It acts only while the profile's own options ask for it: ListView, with both
+# History and Plugin as sources. The height is a private field, checked by name
+# and type; without it the list stays 10 rows and scrolls.
+#
+# A script block cannot be the predictor: PSReadLine calls it on a pool thread
+# and waits 20 ms. The C# below is compiled once per PowerShell and PSReadLine
+# version into %LOCALAPPDATA%\najm\powershell and loaded from there afterwards.
+# Any failure (Constrained Language Mode, a read-only folder, Windows
+# PowerShell 5.1) leaves PSReadLine's stock list. The scope scan in
+# src/apprt/win32_powershell_install.zig reads this here-string line by line:
+# keep its braces balanced, and write no apostrophe in it.
+function global:__ghostty_install_suggestions {
+    if ($PSVersionTable.PSVersion -lt [version]'7.2' -or $Host.Name -ne 'ConsoleHost') { return }
+    $errors_before = $Global:Error.Count
+    try {
+        $reader = 'Microsoft.PowerShell.PSConsoleReadLine' -as [type]
+        if ($null -eq $reader -or [string]::IsNullOrEmpty($env:LOCALAPPDATA)) { return }
+        $source = @'
+using System;
+using System.Collections.Generic;
+using System.Management.Automation.Subsystem;
+using System.Management.Automation.Subsystem.Prediction;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using Microsoft.PowerShell;
+
+public sealed class NajmHistorySuggestions : ICommandPredictor
+{
+    const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    const int Total = 50;
+    const int Kept = 3;
+
+    static readonly Guid id = new Guid("6f0a1c52-2a0b-4f0e-9d53-7a3f1c0e9b41");
+    readonly FieldInfo singleton = typeof(PSConsoleReadLine).GetField("_singleton", Any);
+    readonly FieldInfo prediction = typeof(PSConsoleReadLine).GetField("_prediction", Any);
+    readonly FieldInfo initialX = typeof(PSConsoleReadLine).GetField("_initialX", Any);
+    readonly FieldInfo listView;
+    readonly FieldInfo viewHeight;
+
+    public Guid Id { get { return id; } }
+    public string Name { get { return "History"; } }
+    public string Description { get { return "Najm: every matching history entry in the list view"; } }
+
+    NajmHistorySuggestions()
+    {
+        if (prediction != null) listView = prediction.FieldType.GetField("_listView", Any);
+        if (listView != null) viewHeight = listView.FieldType.GetField("_maxViewHeight", Any);
+        if (viewHeight != null && viewHeight.FieldType != typeof(int)) viewHeight = null;
+    }
+
+    public static void Register()
+    {
+        var predictor = new NajmHistorySuggestions();
+        // Compiled now, so the first key does not spend the 20 ms on it. Not
+        // called: PSReadLine has no history until it reads its first line.
+        foreach (var method in typeof(NajmHistorySuggestions).GetMethods(Any | BindingFlags.DeclaredOnly))
+            RuntimeHelpers.PrepareMethod(method.MethodHandle);
+        SubsystemManager.RegisterSubsystem(SubsystemKind.CommandPredictor, predictor);
+    }
+
+    public SuggestionPackage GetSuggestion(PredictionClient client, PredictionContext context, CancellationToken cancel)
+    {
+        try
+        {
+            var options = PSConsoleReadLine.GetOptions();
+            if (options.PredictionViewStyle != PredictionViewStyle.ListView) return default;
+            if ((options.PredictionSource & PredictionSource.History) == 0) return default;
+            string input = context.InputAst.Extent.Text;
+            if (string.IsNullOrWhiteSpace(input)) return default;
+            // First: PSReadLine reads the height once this task is done.
+            GrowList(input);
+            var rows = Matches(input, Total, cancel);
+            if (rows.Count <= Kept) return default;
+            var entries = new List<PredictiveSuggestion>(rows.Count - Kept);
+            for (int i = Kept; i < rows.Count; i++) entries.Add(new PredictiveSuggestion(rows[i]));
+            return new SuggestionPackage(entries);
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    // The order of PSReadLine 2.4 GetHistorySuggestions: newest first, lines
+    // that start with the input before lines that contain it.
+    List<string> Matches(string input, int count, CancellationToken cancel)
+    {
+        bool exact = PSConsoleReadLine.GetOptions().HistorySearchCaseSensitive;
+        var comparison = exact ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var seen = new HashSet<string>(exact ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        var starts = new List<string>();
+        var contains = new List<string>();
+        var history = PSConsoleReadLine.GetHistoryItems();
+        for (int i = history.Length - 1; i >= 0 && starts.Count < count; i--)
+        {
+            if (cancel.IsCancellationRequested) break;
+            string line = history[i].CommandLine;
+            int at = line.IndexOf(input, comparison);
+            if (at < 0) continue;
+            line = line.TrimEnd();
+            if (line.Length <= input.Length || line.Contains((char)10) || !seen.Add(line)) continue;
+            if (at == 0) starts.Add(line);
+            else if (contains.Count < count) contains.Add(line);
+        }
+        for (int i = 0; i < contains.Count && starts.Count < count; i++) starts.Add(contains[i]);
+        return starts;
+    }
+
+    void GrowList(string input)
+    {
+        if (viewHeight == null || singleton == null || initialX == null) return;
+        object reader = singleton.GetValue(null);
+        object list = listView.GetValue(prediction.GetValue(reader));
+        if (list == null) return;
+        int height = Math.Min(Console.BufferHeight, Console.WindowHeight);
+        int rows = RowsFor(input, height, (int)initialX.GetValue(reader));
+        if (rows > (int)viewHeight.GetValue(list)) viewHeight.SetValue(list, rows);
+    }
+
+    // The rows left under the input for the list: less its header line, the
+    // tooltip another predictor may show, and two lines of the prompt.
+    // PSReadLine warns on its own in a pane of 10 rows or fewer.
+    int RowsFor(string input, int height, int column)
+    {
+        if (height <= 10) return 0;
+        int cells = column;
+        foreach (char c in input) cells += c < 0x1100 ? 1 : 2;
+        int typed = cells / Math.Max(1, Console.BufferWidth) + 1;
+        int tooltip = height > 20 ? 4 : 2;
+        return Math.Min(Total, height - typed - 1 - tooltip - 2);
+    }
+}
+'@
+        $psreadline = $reader.Assembly
+        $folder = [IO.Path]::Combine($env:LOCALAPPDATA, 'najm', 'powershell')
+        $key = $source + $PSVersionTable.PSVersion + $psreadline.FullName + $psreadline.ManifestModule.ModuleVersionId
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key))).Substring(0, 16)
+        $library = [IO.Path]::Combine($folder, "suggestions-$hash.dll")
+        # A compile that failed once would fail, and cost its time, every launch.
+        if ([IO.File]::Exists("$library.failed")) { return }
+        if (-not [IO.File]::Exists($library)) {
+            [void][IO.Directory]::CreateDirectory($folder)
+            $fresh = [IO.Path]::Combine($folder, "suggestions-$hash-$PID.tmp.dll")
+            try {
+                Microsoft.PowerShell.Utility\Add-Type -TypeDefinition $source -OutputAssembly $fresh -OutputType Library -ReferencedAssemblies @(
+                    $psreadline.Location, [psobject].Assembly.Location, 'netstandard', 'System.Runtime', 'System.Collections', 'System.Console', 'System.Threading'
+                ) -ErrorAction Stop
+            } catch {
+                [IO.File]::Delete($fresh)
+                [IO.File]::WriteAllText("$library.failed", '')
+                return
+            }
+            # Another tab may have finished first; its copy is the same.
+            try { [IO.File]::Move($fresh, $library) } catch { [IO.File]::Delete($fresh) }
+            # Copies built for older versions. One still loaded refuses.
+            foreach ($old in [IO.Directory]::GetFiles($folder, 'suggestions-*.dll')) {
+                if ($old -ne $library -and $old -notlike '*.tmp.dll') { try { [IO.File]::Delete($old) } catch { } }
+            }
+        }
+        [Reflection.Assembly]::LoadFrom($library).GetType('NajmHistorySuggestions').GetMethod('Register').Invoke($null, $null)
+    } catch {
+        # Best effort: PSReadLine's stock list stays.
+    } finally {
+        # A failure here is not the user's: keep it out of their $Error.
+        while ($Global:Error.Count -gt $errors_before) { $Global:Error.RemoveAt(0) }
+    }
+}
+
 __ghostty_retire_legacy_hooks
 __ghostty_wrap_prompt -EvenIfMissing
 __ghostty_install_alias 'PSConsoleHostReadLine' '__ghostty_readline'
+__ghostty_install_suggestions
