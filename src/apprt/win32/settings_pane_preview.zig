@@ -41,7 +41,7 @@ pub fn previews(key: Key) bool {
 /// A `Config` field's name and type: what 0.15's `std.builtin.Type.StructField`
 /// gave the save and this preview (Zig 0.17's type info lists names and types
 /// apart).
-pub const Field = struct {
+const Field = struct {
     name: [:0]const u8,
     type: type,
 

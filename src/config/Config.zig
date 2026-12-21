@@ -6613,13 +6613,13 @@ test "editor-command: a theme switch keeps the load's decision when the program 
     defer alloc.free(home);
     file_load.test_config_root = home;
     defer file_load.test_config_root = null;
-    try tmp.dir.createDirPath(testing.io, "noctty/themes");
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "noctty/themes/light", .data = "background = #ffffff\n" });
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "noctty/themes/dark", .data = "background = #000000\n" });
+    try tmp.dir.createDirPath(testing.io, "najm/themes");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "najm/themes/light", .data = "background = #ffffff\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "najm/themes/dark", .data = "background = #000000\n" });
     const text = try std.fmt.allocPrint(alloc, "theme = light:light,dark:dark\n" ++
         "editor-command = \"{s}\" -g {{path}}:{{line}}:{{col}}\n", .{exe});
     defer alloc.free(text);
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "noctty/config.ghostty", .data = text });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "najm/config.ghostty", .data = text });
 
     // The app installs a clone and frees the config that was loaded.
     var installed = installed: {

@@ -4507,6 +4507,7 @@ pub const test_gl_teardown = struct {
             .matches = &.{},
         };
         _ = try r.search_matches.?.arena.allocator().alloc(u8, 64);
+        r.bidi = .{};
         r.cells = .{};
         try r.cells.resize(alloc, .{ .columns = 8, .rows = 3 });
         r.font_shaper = try font.Shaper.init(alloc, .{});

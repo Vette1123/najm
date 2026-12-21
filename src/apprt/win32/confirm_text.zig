@@ -7,7 +7,6 @@ const std = @import("std");
 const win32_repeat = @import("../win32_repeat.zig");
 const Allocator = std.mem.Allocator;
 const paint_text = @import("text.zig");
-const win32_paste_protection = @import("../win32_paste_protection.zig");
 
 const DecodedCodepoint = paint_text.DecodedCodepoint;
 const codepointWidth = paint_text.codepointWidth;
@@ -745,7 +744,7 @@ test "a program's clipboard prompt names its tab and cannot be reordered by its 
     defer paste_words.deinit(alloc);
     const paste = try paste_words.clipboard(alloc, .{ .user_paste = .{ .contents = "a\nb" } });
     try std.testing.expectEqualStrings("Allow clipboard paste?", paste.title);
-    try std.testing.expectEqualStrings(win32_paste_protection.inspect("a\nb").reason, paste.body);
+    try std.testing.expectEqualStrings(plain_paste_body, paste.body);
     try std.testing.expectEqualStrings("a\nb", paste.contents.?);
     try std.testing.expect(!paste.program_request);
 }

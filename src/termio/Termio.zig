@@ -1937,6 +1937,7 @@ test "Termio.resize resizes the pty once, and the terminal when the pty refuses"
     // data is never read.
     var io: Termio = undefined;
     io.alloc = alloc;
+    io.pty_record = .{};
     io.backend = .{ .exec = undefined };
     io.terminal = try terminalpkg.Terminal.init(std.testing.io, alloc, .{ .cols = 80, .rows = 24 });
     defer io.terminal.deinit(alloc);
