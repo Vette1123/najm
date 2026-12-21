@@ -138,12 +138,12 @@ test "settings pane preview writes only the previewed keys a draft changed" {
     try std.testing.expectEqualStrings("", none.written());
 
     pending.@"font-size" = 17;
-    pending.@"scrollback-limit" = 1234; // not previewed in panes
+    pending.@"mouse-hide-while-typing" = !original.@"mouse-hide-while-typing"; // not previewed in panes
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try std.testing.expectEqual(@as(usize, 1), try writeLines(&original, &pending, &out.writer));
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "font-size = 17") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "scrollback-limit") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "mouse-hide-while-typing") == null);
 }
 
 test "settings pane preview lines give the finalized config Save would" {
@@ -169,7 +169,7 @@ test "settings pane preview lines give the finalized config Save would" {
     try std.testing.expectEqual(@as(usize, 1), preview.@"font-family".count());
     // `finalize` gives the other styles the family, as a saved one does.
     try std.testing.expectEqual(@as(usize, 1), preview.@"font-family-bold".count());
-    try std.testing.expect(!original.changed(&preview, .@"scrollback-limit"));
+    try std.testing.expect(!original.changed(&preview, .@"mouse-hide-while-typing"));
 }
 
 test "settings pane preview previews how terminal text looks, not what starts" {
@@ -177,6 +177,6 @@ test "settings pane preview previews how terminal text looks, not what starts" {
     try std.testing.expect(previews(.theme));
     try std.testing.expect(previews(.@"font-family"));
     try std.testing.expect(!previews(.command));
-    try std.testing.expect(!previews(.@"scrollback-limit"));
+    try std.testing.expect(!previews(.@"mouse-hide-while-typing"));
     try std.testing.expect(!previews(.@"background-opacity"));
 }

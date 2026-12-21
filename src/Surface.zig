@@ -7412,7 +7412,7 @@ test "Surface: a release without Ctrl still finds the URL and OSC 8 link under t
         .cell = .{ .width = 10, .height = 10 },
         .padding = .{},
     };
-    surface.io.terminal = try .init(alloc, .{ .cols = 40, .rows = 2 });
+    surface.io.terminal = try .init(testing.io, alloc, .{ .cols = 40, .rows = 2 });
     defer surface.io.terminal.deinit(alloc);
     surface.renderer_state.terminal = &surface.io.terminal;
     {

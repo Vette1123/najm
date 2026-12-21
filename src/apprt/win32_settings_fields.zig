@@ -487,6 +487,7 @@ pub fn Combo(comptime field: SettingField) type {
         },
         .middle_click_action => &.{
             .{ .value = .@"primary-paste", .label = "Paste (default)" },
+            .{ .value = .@"clipboard-paste", .label = "Paste the clipboard" },
             .{ .value = .ignore, .label = "Do nothing" },
         },
         .clipboard_read, .clipboard_write => &.{

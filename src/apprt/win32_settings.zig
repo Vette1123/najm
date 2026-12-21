@@ -3322,7 +3322,7 @@ pub const SettingsWindow = struct {
         return switch (field) {
             .font_family => settings_pane_preview.previews(.@"font-family"),
             .theme => settings_pane_preview.previews(.theme),
-            .command, .default_profile => false,
+            .command, .auto_update_feed_url, .default_profile => false,
         };
     }
 
@@ -18421,7 +18421,7 @@ test "settings dropdown text changes while the index and the saved token stay pu
     try expectComboMapping(&confirm_close_labels, confirmCloseFromComboIndex, comboIndexFromConfirmClose, &.{ "false", "true", "always" });
     try expectComboMapping(&copy_on_select_labels, copyOnSelectFromComboIndex, comboIndexFromCopyOnSelect, &.{ "none", "clipboard", "both", "primary" });
     try expectComboMapping(&right_click_labels, rightClickFromComboIndex, comboIndexFromRightClick, &.{ "context-menu", "copy-or-paste", "paste", "copy", "ignore" });
-    try expectComboMapping(&middle_click_labels, middleClickFromComboIndex, comboIndexFromMiddleClick, &.{ "primary-paste", "ignore" });
+    try expectComboMapping(&middle_click_labels, middleClickFromComboIndex, comboIndexFromMiddleClick, &.{ "primary-paste", "clipboard-paste", "ignore" });
     try expectComboMapping(&clipboard_access_labels, clipboardAccessFromComboIndex, comboIndexFromClipboardAccess, &.{ "ask", "allow", "deny" });
     try expectComboMapping(&link_previews_labels, linkPreviewsFromComboIndex, comboIndexFromLinkPreviews, &.{ "true", "osc8", "false" });
     try expectComboMapping(&window_theme_labels, windowThemeFromComboIndex, comboIndexFromWindowTheme, &.{ "auto", "system", "light", "dark", "ghostty" });

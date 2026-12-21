@@ -910,7 +910,7 @@ fn shapeRtlForTest(
     from: u16,
     out: []font.shape.Cell,
 ) !usize {
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(std.testing.io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
     var s = t.vtStream();
     defer s.deinit();
@@ -987,7 +987,7 @@ test "shape joins a full-screen program's reversed letters where it put them" {
     try std.testing.expectEqual(@as(usize, 2), drawn_len);
 
     // The same word as Claude Code writes it: already noon then beh.
-    var t = try terminal.Terminal.init(alloc, .{ .cols = 10, .rows = 3 });
+    var t = try terminal.Terminal.init(std.testing.io, alloc, .{ .cols = 10, .rows = 3 });
     defer t.deinit(alloc);
     var s = t.vtStream();
     defer s.deinit();

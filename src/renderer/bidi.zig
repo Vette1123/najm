@@ -18,7 +18,6 @@
 //! docs/agents/log/renderer.md for what a static import costs a CLI action).
 
 const std = @import("std");
-const windows = std.os.windows;
 const windows_ext = @import("../os/windows_ext.zig");
 const Allocator = std.mem.Allocator;
 const Cell = @import("../terminal/main.zig").page.Cell;
@@ -276,7 +275,7 @@ const ScriptItemizeFn = *const fn (
     state: *const ScriptState,
     items: [*]ScriptItem,
     count: *c_int,
-) callconv(.winapi) windows.HRESULT;
+) callconv(.winapi) i32;
 
 /// Resolved per thread: a second load only adds a reference to the module.
 threadlocal var script_itemize: ?ScriptItemizeFn = null;

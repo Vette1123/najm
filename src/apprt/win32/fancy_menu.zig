@@ -201,7 +201,7 @@ pub fn menuChar(wParam: WPARAM, lParam: LPARAM) ?LRESULT {
 /// A shared key makes the letter select instead of run, which is never
 /// what a menu row with one obvious key means.
 pub fn duplicateMnemonic(items: []const Item) ?u8 {
-    var seen = std.StaticBitSet(256).initEmpty();
+    var seen: std.StaticBitSet(256) = .empty;
     for (items) |item| {
         const key = std.ascii.toLower(mnemonicOf(item.label) orelse continue);
         if (seen.isSet(key)) return key;

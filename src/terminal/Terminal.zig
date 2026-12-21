@@ -7460,7 +7460,7 @@ test "Terminal: Indic clusters take the columns the bundled ConPTY gives them" {
         .{ .text = "日本", .cols = 4 },
     };
     for (samples) |sample| {
-        var t = try init(testing.allocator, .{ .rows = 2, .cols = 20 });
+        var t = try init(testing.io, testing.allocator, .{ .rows = 2, .cols = 20 });
         defer t.deinit(testing.allocator);
         t.modes.set(.grapheme_cluster, true);
         var it = (try std.unicode.Utf8View.init(sample.text)).iterator();
