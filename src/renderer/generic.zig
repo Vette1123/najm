@@ -3815,7 +3815,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // A hovered link stands out in the link blue; a selected or
                 // matched cell keeps the selection's or search's colours.
                 const fg = if (on_link and selected == .false)
-                    hoveredLinkColor(cell_fg, bg orelse state.colors.background, &state.colors.palette)
+                    hoveredLinkColor(cell_fg, colors.bg, &state.colors.palette)
                 else
                     cell_fg;
 

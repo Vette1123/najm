@@ -233,31 +233,6 @@ fn decodeAt(text: []const u8, i: usize) Decoded {
     return .{ .cp = cp, .len = len };
 }
 
-/// The body of the user's own paste prompt: why this paste was stopped.
-/// The core also stops a paste this classifier passes (a bracketed-paste
-/// end marker), which gets the general line.
-pub fn promptBody(text: []const u8) []const u8 {
-    const verdict = inspect(text);
-    if (verdict.severity == .safe) return general_prompt_body;
-    return verdict.reason;
-}
-
-pub const general_prompt_body = "Check the text below before it is sent to the shell.";
-
-test "the paste prompt says why the paste was stopped" {
-    try std.testing.expectEqualStrings(inspect("a\x1bb").reason, promptBody("a\x1bb"));
-    try std.testing.expectEqualStrings(inspect("ls; rm x").reason, promptBody("ls; rm x"));
-    try std.testing.expectEqualStrings(inspect("one\ntwo").reason, promptBody("one\ntwo"));
-    try std.testing.expectEqualStrings(general_prompt_body, promptBody("plain"));
-    for ([_][]const u8{ "a\x1bb", "ls; rm x", "see https://example.com now please", "one\ntwo", "plain" }) |text| {
-        const body = promptBody(text);
-        try std.testing.expect(body.len > 0);
-        // Written for the person pasting, not as a diagnostic.
-        try std.testing.expect(std.mem.indexOf(u8, body, "metachar") == null);
-        try std.testing.expect(std.mem.indexOf(u8, body, "noctty") == null);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Detection predicates
 // ---------------------------------------------------------------------------

@@ -5938,8 +5938,6 @@ pub fn finalize(self: *Config) !void {
         }
     }
 
-    const alloc = self._arena.?.allocator();
-
     // After the theme, which may set `foreground`: a chosen text color wins.
     if (self.@"text-color".color()) |text| self.foreground = text;
 

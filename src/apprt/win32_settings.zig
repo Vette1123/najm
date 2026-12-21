@@ -21794,7 +21794,7 @@ test "win32 settings theme menu lists every theme once, grouped by letter past a
     try std.testing.expectEqualStrings("&# 0-9 and symbols", grouped[2].label);
     try std.testing.expectEqualStrings("&A", grouped[3].label);
     try std.testing.expectEqualStrings("&Z", grouped[grouped.len - 1].label);
-    var seen = [_]bool{false} ** many.len;
+    var seen: [many.len]bool = @splat(false);
     for (grouped[2..]) |group| {
         const children = group.submenu.?;
         var holds_current = false;
