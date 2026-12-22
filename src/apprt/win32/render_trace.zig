@@ -4,6 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const global = @import("../../global.zig");
+const internal_os = @import("../../os/main.zig");
 const renderer_state = @import("../../renderer/State.zig");
 const sys = @import("sys.zig");
 const bench_trace = @import("bench_trace.zig");
@@ -414,6 +415,8 @@ pub const RenderTrace = struct {
                 elapsedTraceMs(self.process_origin_tick_ms, now),
                 .release,
             );
+            internal_os.startup_marks.mark("first frame");
+            self.writeStartupMarks();
         }
         if (shouldWriteSnapshotAfterSwap(first_swap)) self.writeSnapshot();
     }
@@ -527,6 +530,23 @@ pub const RenderTrace = struct {
     pub fn requestSnapshot(self: *RenderTrace) void {
         if (!self.live_snapshot) return;
         self.writeSnapshot();
+    }
+
+    /// `<trace>.marks`: how long each step of the launch took.
+    fn writeStartupMarks(self: *RenderTrace) void {
+        const trace_path = self.path orelse return;
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&path_buf, "{s}.marks", .{trace_path}) catch return;
+        const io = global.io();
+        const file = std.Io.Dir.createFileAbsolute(io, path, .{ .truncate = true }) catch |err| {
+            log.warn("startup marks open failed err={}", .{err});
+            return;
+        };
+        defer file.close(io);
+        var buffer: [1024]u8 = undefined;
+        var writer = file.writer(io, &buffer);
+        internal_os.startup_marks.write(&writer.interface) catch return;
+        writer.interface.flush() catch return;
     }
 
     pub fn writeSnapshot(self: *RenderTrace) void {

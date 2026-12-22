@@ -824,7 +824,9 @@ pub const Surface = struct {
         } else if (!build_config.d3d11 or (config.renderer == .opengl and !gl_startup.openGLUnavailable())) {
             // `ensureGLContext` publishes the pixel format before its stage
             // note, which only emits the wgl_* provenance fields after that.
+            internal_os.startup_marks.mark("window");
             if (self.ensureGLContext()) |_| {
+                internal_os.startup_marks.mark("gl context");
                 log.debug("surface.init gl context created", .{});
             } else |err| {
                 // Renderer init falls back to the Direct3D 11 beta.

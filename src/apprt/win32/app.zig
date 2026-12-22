@@ -1272,6 +1272,7 @@ pub const App = struct {
             .startup_profile_picker = detectStartupProfilePicker(core_app.alloc),
             .explicit_startup_working_directory = detectExplicitStartupWorkingDirectory(core_app.alloc),
         };
+        internal_os.startup_marks.mark("config");
         self.update_config_incomplete = updateConfigIncomplete(&self.config);
         // Install before any host window exists, so the very first
         // SetWinEventHook registration already has somewhere to deliver.
@@ -1332,10 +1333,12 @@ pub const App = struct {
         // no test can reach Action Center; tests give `notifications` a
         // recorder as its sink instead.
         const aumid_utf16 = std.unicode.utf8ToUtf16LeStringLiteral("io.github.vette1123.najm");
+        internal_os.startup_marks.mark("identity");
         self.winrt_toast = if (builtin.is_test) null else win32_toast_winrt.WinrtToast.init(core_app.alloc, aumid_utf16) catch |err| blk: {
             std.log.warn("winrt toast init failed err={}; falling back to host notifications", .{err});
             break :blk null;
         };
+        internal_os.startup_marks.mark("toast");
         const sink: ?notifications.ToastSink = if (self.winrt_toast) |*toast| .winrt(toast) else null;
         self.notifications = .init(core_app.alloc, sink, self.notificationPanes());
         // A `wgh://activate?...` argument on the command line. Windows never
@@ -1607,6 +1610,7 @@ pub const App = struct {
     }
 
     pub fn run(self: *App) !void {
+        internal_os.startup_marks.mark("app init");
         try self.sanitizeCurrentDirectory();
         const cwd = currentDirAlloc(self.core_app.alloc) catch null;
         defer if (cwd) |v| self.core_app.alloc.free(v);
@@ -1726,6 +1730,7 @@ pub const App = struct {
             // that fails here must not save over, on its way out, the session
             // it could not bring back, and a save while restore is half done
             // would keep only the windows restored so far.
+            internal_os.startup_marks.mark("app run");
             const owner_lock = if (self.sessionRestoreEligible()) self.acquireSessionOwnerLock() else null;
             errdefer if (owner_lock) |lock| lock.release();
             const restored = if (owner_lock != null) try self.restoreSessionState() else false;

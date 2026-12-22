@@ -6,6 +6,7 @@ const build_config = @import("build_config.zig");
 const apprt = @import("apprt.zig");
 const process_shared = @import("process_shared.zig");
 const thread_role = @import("sync/thread_role.zig");
+const startup_marks = @import("os/startup_marks.zig");
 
 const App = @import("App.zig");
 const global = @import("global.zig");
@@ -24,6 +25,7 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
     // (the first is `App.run`'s message window).
     const role_scope = thread_role.enter(.ui);
     defer role_scope.exit();
+    startup_marks.mark("loader");
 
     const dll_search_error = if (comptime builtin.target.os.tag == .windows and
         build_config.artifact == .exe and
@@ -51,6 +53,7 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
         try process_shared.reportStateInitError(err);
     };
     defer global.deinit();
+    startup_marks.mark("global state");
     const alloc = global.alloc();
 
     if (dll_search_error) |err| {

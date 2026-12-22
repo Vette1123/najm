@@ -469,10 +469,11 @@ renderer: RendererBackend = .opengl,
 ///
 /// A line that starts with right-to-left text is set against the right edge.
 /// On any other line, such as one after a shell prompt, only the right-to-left
-/// words reverse in place. Full-screen programs keep every column where they
-/// put it, and their letters still join. Only the display changes: copying, searching and what programs read
-/// use the text in the order it was written, and clicking a letter selects
-/// that letter.
+/// words reverse in place. In a full-screen program each right-to-left phrase
+/// reverses inside the columns it fills, unless the program already reversed
+/// it. Only the display changes: copying, searching and what programs read use
+/// the text in the order it was written, and clicking a letter selects that
+/// letter.
 ///
 /// Turn this off for a program that reorders its own right-to-left text.
 bidi: bool = true,
