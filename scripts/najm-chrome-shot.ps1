@@ -106,3 +106,17 @@ Start-Sleep -Seconds 2
 Save-Shot $window 'chrome-after-esc'
 
 Stop-Process $process -Force
+
+# The first launch: no config file and no arguments. Settings opens on
+# Appearance over the terminal.
+Start-Sleep -Seconds 1
+Remove-Item (Join-Path $directory 'config.ghostty')
+$process = Start-Process $Exe -PassThru
+Start-Sleep -Seconds 10
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+[System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen(0, 0, 0, 0, $bitmap.Size)
+$bitmap.Save((Join-Path $OutputDirectory 'first-launch.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+Stop-Process $process -Force
+$written = Get-Content (Join-Path $directory 'config.ghostty') -Raw
+if ($written -notmatch '(?m)^keybind = performable:ctrl\+v=paste_from_clipboard') { throw 'The first launch wrote no Ctrl+V binding' }

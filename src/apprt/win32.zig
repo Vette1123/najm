@@ -30,6 +30,7 @@ const internal_os = @import("../os/main.zig");
 const global = @import("../global.zig");
 const terminal = @import("../terminal/main.zig");
 const rendererpkg = @import("../renderer.zig");
+const suggest_popup = @import("win32/suggest_popup.zig");
 const thread_role = @import("../sync/thread_role.zig");
 const updatepkg = @import("../update/github_releases.zig");
 const SplitTree = @import("../datastruct/split_tree.zig").SplitTree;
@@ -427,6 +428,8 @@ test {
     _ = @import("win32/window_start.zig");
     _ = @import("win32/confirm_text.zig");
     _ = @import("win32/tab_drag.zig");
+    _ = @import("win32/suggest.zig");
+    _ = @import("win32/suggest_popup.zig");
     _ = @import("win32/tab_label.zig");
     _ = @import("win32/profile_pick.zig");
     _ = @import("win32/overlay_view.zig");
@@ -13181,6 +13184,7 @@ pub fn hostWindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) cal
                     // label is a popup too.
                     v.hideTabTooltip();
                     v.hidePaneLabel(null);
+                    v.suggest.hide();
                     quick_terminal_host.autohideQuickTerminal(v, hwnd);
                 }
             }
@@ -14521,17 +14525,27 @@ pub fn windowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callcon
         c.WM_KILLFOCUS => {
             if (surface) |v| {
                 v.deferred_char.clear();
+                if (v.host) |value| value.suggest.leave(v);
                 v.focusChanged(false);
             }
             return 0;
         },
 
         c.WM_SIZE => {
-            if (surface) |v| v.windowSizeChanged();
+            if (surface) |v| {
+                if (v.host) |value| value.suggest.leave(v);
+                v.windowSizeChanged();
+            }
             return 0;
         },
 
         c.WM_TIMER => {
+            if (wParam == c.SUGGEST_TIMER_ID) {
+                if (surface) |v| {
+                    suggest_popup.refresh(v);
+                } else _ = sys.KillTimer(hwnd, c.SUGGEST_TIMER_ID);
+                return 0;
+            }
             if (wParam == c.TERMINAL_UIA_TIMER_ID) {
                 if (surface) |v| {
                     v.drainTerminalAccessibilityOutput();

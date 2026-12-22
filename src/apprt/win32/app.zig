@@ -229,6 +229,7 @@ const tabSeenWithForeground = win32.tabSeenWithForeground;
 const tabStatusHeadline = win32.tabStatusHeadline;
 const tabTooltipProc = win32.tabTooltipProc;
 const tab_label = @import("tab_label.zig");
+const suggest_popup = @import("suggest_popup.zig");
 const tab_tooltip_class_name = win32.tab_tooltip_class_name;
 const tabsCloseConfirmCount = win32.tabsCloseConfirmCount;
 const tabsCloseConfirmCountNoWait = win32.tabsCloseConfirmCountNoWait;
@@ -1033,6 +1034,8 @@ pub const App = struct {
     /// palette's hint names the newest when the query is empty
     /// (`overlay_view.compose`, through `Host.overlayFacts`).
     palette_mru: [5]?[:0]const u8 = @splat(null),
+    /// Najm: the commands the suggestion list offers.
+    suggestions: suggest_popup.Store = .{},
     /// Singleton settings window. Lazily created by the `open_config`
     /// action; `App.terminate` destroys the HWND if still alive.
     settings_window: win32_settings.SettingsWindow = undefined,
@@ -1609,6 +1612,23 @@ pub const App = struct {
         timer_id.* = null;
     }
 
+    /// Najm: on the first launch, open Settings on the look of the terminal.
+    /// Not for a launch that asked for something: a command line means a script,
+    /// a shortcut or a program, and `initial-window = false` means no windows.
+    fn welcomeFirstRun(self: *App) void {
+        if (!configpkg.Config.created_template) return;
+        configpkg.Config.created_template = false;
+        if (self.embedding_mode or self.safe_mode or self.toast_activated) return;
+        if (self.registry.primarySurface() == null) return;
+        var arena: std.heap.ArenaAllocator = .init(self.core_app.alloc);
+        defer arena.deinit();
+        const args = processArgs().toSlice(arena.allocator()) catch return;
+        if (args.len > 1) return;
+        self.settings_window.openWelcome() catch |err| {
+            log.warn("welcome not shown err={}", .{err});
+        };
+    }
+
     pub fn run(self: *App) !void {
         internal_os.startup_marks.mark("app init");
         try self.sanitizeCurrentDirectory();
@@ -1746,6 +1766,7 @@ pub const App = struct {
         }
         initial_windows_created = true;
         self.startup_windows_opened = true;
+        self.welcomeFirstRun();
 
         // Keep the banner text even without an initial window: every later
         // host receives its own copy when it is created.
@@ -2154,6 +2175,7 @@ pub const App = struct {
         for (self.launcher_quick_slot_keys) |value| {
             if (value) |owned| self.core_app.alloc.free(owned);
         }
+        self.suggestions.deinit(self.core_app.alloc);
         self.savePaletteMru();
         for (&self.palette_mru) |*slot| {
             if (slot.*) |owned| self.core_app.alloc.free(owned);

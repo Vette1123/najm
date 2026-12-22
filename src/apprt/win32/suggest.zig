@@ -84,7 +84,7 @@ pub fn keeps(raw: []const u8) bool {
         "password", "passwd", "secret", "token", "apikey", "api_key", "api-key",
         "credential", "asplaintext", "connectionstring", "bearer", "private_key",
     }) |word| {
-        if (std.ascii.indexOfIgnoreCase(command, word) != null) return false;
+        if (std.ascii.findIgnoreCase(command, word) != null) return false;
     }
     // `https://user:pass@host`
     if (std.mem.indexOf(u8, command, "://")) |scheme| {
@@ -140,7 +140,7 @@ fn match(command: []const u8, needle: []const u8) ?Found {
     if (std.ascii.startsWithIgnoreCase(command, needle)) return .{ .tier = .prefix };
     var from: usize = 0;
     var inside = false;
-    while (std.ascii.indexOfIgnoreCasePos(command, from, needle)) |at| {
+    while (std.ascii.findIgnoreCasePos(command, from, needle)) |at| {
         if (!std.ascii.isAlphanumeric(command[at - 1])) return .{ .tier = .word };
         inside = true;
         from = at + 1;
