@@ -5727,6 +5727,32 @@ pub fn activeTabTheme(theme: *const ThemeColors, background: u32) ThemeColors {
     return result;
 }
 
+/// The colors of a popup that lies on the terminal and belongs to it (Najm's
+/// suggestion list): the terminal's background, lifted a step so its edge
+/// shows, with text and an accent that read there.
+pub fn terminalPopupTheme(theme: *const ThemeColors, background: u32) ThemeColors {
+    const lifted = blendColorRGB(background, activeTabTheme(theme, background).text_primary, 0.06);
+    var result = activeTabTheme(theme, lifted);
+    result.overlay_bg = lifted;
+    result.overlay_border = blendColorRGB(lifted, result.text_primary, 0.18);
+    result.accent = readableOn(result.accent, lifted, 4.5);
+    return result;
+}
+
+test "a popup on the terminal takes its background and stays readable" {
+    for ([_]ThemeColors{ darkTheme(), lightTheme() }) |theme| {
+        for ([_]u32{ rgb(0, 0, 0), rgb(0x28, 0x2C, 0x34), rgb(0x77, 0x77, 0x77), rgb(0xFF, 0xFF, 0xFF) }) |background| {
+            const popup = terminalPopupTheme(&theme, background);
+            const surface = rgbFromColorRef(popup.overlay_bg);
+            try std.testing.expect(popup.overlay_bg != background);
+            try std.testing.expect(surface.contrast(rgbFromColorRef(background)) < 1.5);
+            for ([_]u32{ popup.text_primary, popup.text_secondary, popup.accent }) |color| {
+                try std.testing.expect(rgbFromColorRef(color).contrast(surface) >= 4.5);
+            }
+        }
+    }
+}
+
 /// The active tab's cap: the accent, held to DESIGN.md's 3:1 for an essential
 /// indicator on the tab's own background, which comes from the terminal and
 /// so can be anything. An inactive window quiets it, as it does the labels.
