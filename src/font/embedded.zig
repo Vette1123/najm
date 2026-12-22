@@ -22,6 +22,9 @@ pub const bold_italic = @embedFile("jetbrains_mono_bold_italic");
 pub const emoji = @embedFile("res/NotoColorEmoji.ttf");
 pub const emoji_text = @embedFile("res/NotoEmoji-Regular.ttf");
 
+/// Arabic and Hebrew, one cell a letter (`scripts/najm-arabic-font.py`).
+pub const najm_arabic = @embedFile("res/NajmArabic-Regular.ttf");
+
 // Fonts below are ONLY used for testing.
 
 /// Fonts with general properties

@@ -21,6 +21,8 @@ This project uses several fonts which fall under the SIL Open Font License (OFL-
 - Monaspace Neon (OFL-1.1)
   - [Copyright (c) 2023, GitHub https://github.com/githubnext/monaspace
     with Reserved Font Name "Monaspace", including subfamilies: "Argon", "Neon", "Xenon", "Radon", and "Krypton"](https://github.com/githubnext/monaspace/blob/main/LICENSE)
+- Najm Arabic (OFL-1.1), a subset of Cascadia Code made by `scripts/najm-arabic-font.py`
+  - [Copyright (c) 2019 - Present, Microsoft Corporation, with Reserved Font Name Cascadia Code.](https://github.com/microsoft/cascadia-code/blob/main/LICENSE)
 - Noto Emoji (OFL-1.1)
   - [Copyright 2013 Google LLC](https://github.com/googlefonts/noto-emoji/blob/main/LICENSE)
 - Cozette (MIT)

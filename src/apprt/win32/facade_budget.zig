@@ -105,7 +105,8 @@ const leaves = .{
         // which Host's tab paint uses to draw the icon, number and title,
         // and `titleCut` and `wholeTitle`, which tell Host's tab paint a
         // title was cut and give it the whole one to fade at the tab's edge.
-        .pub_decls = 15,
+        // `shellTitle` is what Host calls a tab whose shell set no title.
+        .pub_decls = 16,
     },
     .{
         .file = "window_start.zig",

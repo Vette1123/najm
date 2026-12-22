@@ -12544,7 +12544,11 @@ pub const Host = struct {
         errdefer if (button_created) self.notifyTabListUiaChanged();
         for (self.tabs.items, 0..) |*tab, i| {
             const surface = tab.focusedSurface() orelse continue;
-            const title = if (surface.effectiveTitle()) |value| value else null;
+            var title_buf: [512]u8 = undefined;
+            const title = if (surface.effectiveTitle()) |value|
+                tab_label.shellTitle(&title_buf, value, surface.pwd)
+            else
+                null;
             const label_key = tab_label.key(.{
                 .title = title,
                 .index = i,

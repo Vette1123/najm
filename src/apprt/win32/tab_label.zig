@@ -140,6 +140,68 @@ pub fn titleCut(k: Key) bool {
     return displayWidth(title) > titleBudget(k);
 }
 
+/// What a tab calls a terminal titled `title` whose shell is in `pwd`.
+///
+/// A shell that never set a title has its program's path for one, so every
+/// such tab reads "C:\Windows\Syst...". Those say the folder first, then the
+/// program: "najm - pwsh". cmd puts the command it is running after its path,
+/// and that is what the tab says while it runs. Windows' own "Administrator: "
+/// goes too, since the window says it. Any other title is the program's own
+/// and stays. Returns a slice of `title` or of `buf`.
+pub fn shellTitle(buf: []u8, title: []const u8, pwd: ?[]const u8) []const u8 {
+    const admin = "Administrator: ";
+    const own = if (std.mem.startsWith(u8, title, admin)) title[admin.len..] else title;
+    if (own.len < 4 or !std.ascii.isAlphabetic(own[0]) or own[1] != ':' or !isSlash(own[2]))
+        return if (own.len == 0) title else own;
+    const exe = std.ascii.indexOfIgnoreCase(own, ".exe") orelse return own;
+    const rest = own[exe + ".exe".len ..];
+    const running = " - ";
+    if (std.mem.startsWith(u8, rest, running) and rest.len > running.len)
+        return rest[running.len..];
+    if (rest.len != 0) return own;
+    const program = lastName(own[0..exe]);
+    const folder = lastName(pwd orelse return program);
+    if (folder.len == 0) return program;
+    return std.fmt.bufPrint(buf, "{s} - {s}", .{ folder, program }) catch program;
+}
+
+fn isSlash(ch: u8) bool {
+    return ch == '\\' or ch == '/';
+}
+
+/// The last name in a path; a drive's root is itself.
+fn lastName(path: []const u8) []const u8 {
+    const trimmed = std.mem.trimEnd(u8, path, "\\/");
+    if (trimmed.len == 2 and trimmed[1] == ':') return path;
+    const at = std.mem.lastIndexOfAny(u8, trimmed, "\\/") orelse return trimmed;
+    return trimmed[at + 1 ..];
+}
+
+test "shellTitle says the folder and program of a shell that set no title" {
+    const ps = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+    const cmd = "C:\\WINDOWS\\system32\\cmd.exe";
+    const cases = [_]struct { title: []const u8, pwd: ?[]const u8 = null, expected: []const u8 }{
+        .{ .title = ps, .pwd = "C:\\work\\najm", .expected = "najm - pwsh" },
+        .{ .title = "Administrator: " ++ ps, .pwd = "C:\\work\\najm\\", .expected = "najm - pwsh" },
+        .{ .title = ps, .pwd = "C:\\", .expected = "C:\\ - pwsh" },
+        .{ .title = ps, .pwd = "/home/me/src", .expected = "src - pwsh" },
+        .{ .title = ps, .expected = "pwsh" },
+        .{ .title = cmd ++ " - ping  example.com", .pwd = "C:\\work", .expected = "ping  example.com" },
+        // A program's own title stays, whatever it holds.
+        .{ .title = "vim notes.txt", .pwd = "C:\\work", .expected = "vim notes.txt" },
+        .{ .title = "C:\\work\\najm", .pwd = "C:\\work", .expected = "C:\\work\\najm" },
+        .{ .title = "Administrator: build", .expected = "build" },
+        .{ .title = "Administrator: ", .expected = "Administrator: " },
+        .{ .title = "", .pwd = "C:\\work", .expected = "" },
+    };
+    var buf: [128]u8 = undefined;
+    for (cases) |case|
+        try std.testing.expectEqualStrings(case.expected, shellTitle(&buf, case.title, case.pwd));
+    // A folder too long for the buffer leaves the program.
+    var small: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("pwsh", shellTitle(&small, ps, "C:\\a-long-folder"));
+}
+
 /// `title` in UTF-16 in `buf`, for a tab to draw whole and fade at its own
 /// edge; null when there is no title, it may not fit `buf` (UTF-16 never
 /// takes more units than UTF-8 takes bytes) or it is not valid UTF-8, and the

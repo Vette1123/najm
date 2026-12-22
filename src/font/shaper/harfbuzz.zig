@@ -976,6 +976,20 @@ test "shape keeps a one-cell lam-alef in lam's cell, joined to its right" {
     try std.testing.expectEqual(@as(u16, 9), buf[0].x);
 }
 
+test "shape fills both cells of lam-alef with the built-in Arabic font" {
+    const alloc = std.testing.allocator;
+    var testdata = try testShaperWithFont(alloc, .najm_arabic);
+    defer testdata.deinit();
+
+    // Seen, lam, alef, meem: lam-alef is an alef of no advance over a lam two
+    // cells wide, so both start at the left of its two cells and no cell in
+    // the word is blank.
+    var buf: [16]font.shape.Cell = undefined;
+    const len = try shapeRtlForTest(alloc, &testdata, "\u{0633}\u{0644}\u{0627}\u{0645}", 6, &buf);
+    try std.testing.expectEqual(@as(usize, 4), len);
+    for ([_]u16{ 6, 7, 7, 9 }, buf[0..4]) |x, cell| try std.testing.expectEqual(x, cell.x);
+}
+
 test "shape joins a full-screen program's reversed letters where it put them" {
     const alloc = std.testing.allocator;
     var testdata = try testShaperWithFont(alloc, .arabic);
@@ -1000,7 +1014,7 @@ test "shape joins a full-screen program's reversed letters where it put them" {
 
     var layout: renderer_bidi.Layout = .{};
     defer layout.deinit(alloc);
-    try std.testing.expect(try layout.layOut(alloc, row.items(.raw), row.items(.raw), true));
+    try std.testing.expect(try layout.layOut(alloc, row.items(.raw), row.items(.raw), .placed));
 
     var it = testdata.shaper.runIterator(.{
         .grid = testdata.grid,
@@ -2646,6 +2660,7 @@ const TestFont = enum {
     inconsolata,
     monaspace_neon,
     arabic,
+    najm_arabic,
     nerd_font,
 };
 
@@ -2661,6 +2676,7 @@ fn testShaperWithFont(alloc: Allocator, font_req: TestFont) !TestShaper {
         .inconsolata => font.embedded.inconsolata,
         .monaspace_neon => font.embedded.monaspace_neon,
         .arabic => font.embedded.arabic,
+        .najm_arabic => font.embedded.najm_arabic,
         .nerd_font => font.embedded.test_nerd_font,
     };
 
