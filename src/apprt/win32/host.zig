@@ -9513,15 +9513,16 @@ pub const Host = struct {
     /// Monospace font for the confirm preview. `window-title-font-family`
     /// is deliberately not consulted: that option names a UI font, and a
     /// proportional face would misrepresent the whitespace and column
-    /// alignment of the bytes being judged. Leaving `lfFaceName` empty
-    /// with `FIXED_PITCH | FF_MODERN` lets GDI pick the system's fixed
-    /// face, which avoids hardcoding a face that may not be installed.
+    /// alignment of the bytes being judged. Every Windows since Vista has
+    /// Consolas; left to choose a fixed face itself, GDI takes Courier New.
     pub fn createPreviewFont(self: *Host) ?*anyopaque {
         var lf: LOGFONTW = .{};
         lf.lfHeight = -self.scaled(13);
         lf.lfWeight = c.FW_NORMAL;
         lf.lfQuality = c.CLEARTYPE_QUALITY;
         lf.lfPitchAndFamily = c.FIXED_PITCH | c.FF_MODERN;
+        const face = std.unicode.utf8ToUtf16LeStringLiteral("Consolas");
+        @memcpy(lf.lfFaceName[0..face.len], face);
         return sys.CreateFontIndirectW(&lf);
     }
 

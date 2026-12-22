@@ -96,7 +96,8 @@ auto-update = off
     Save-Shot $window "suggest-$name-open"
     Send-Keys '{DOWN 3}'
     Save-Shot $window "suggest-$name-chosen"
-    Send-Keys '{UP 4}'
+    # Back to no choice. One Up more would reach the shell and recall a line.
+    Send-Keys '{UP 3}'
     Send-Keys '{ESC}'
     Assert-That (-not (Test-List)) "${name}: Esc closes the list"
     Send-Keys '{BACKSPACE 5}'
