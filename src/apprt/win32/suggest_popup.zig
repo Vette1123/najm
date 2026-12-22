@@ -133,7 +133,7 @@ fn newerHalf(bytes: []const u8) []const u8 {
 }
 
 test "suggest popup: a long history keeps its newer half, whole lines only" {
-    try std.testing.expectEqualStrings("three\nfour\n", newerHalf("one\ntwo\nthree\nfour\n"));
+    try std.testing.expectEqualStrings("four\nfive\n", newerHalf("one\ntwo\nthree\nfour\nfive\n"));
     try std.testing.expectEqualStrings("one", newerHalf("one"));
 }
 

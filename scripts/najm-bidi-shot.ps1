@@ -1,7 +1,8 @@
 # Captures right-to-left text from the najm.exe a CI run just built, as evidence
 # a unit test cannot give: what the window really draws. Runs on a GitHub Windows
 # runner (.github/workflows/najm-ci.yml), never on a developer's machine: it
-# types into whatever window is in front and installs a font.
+# types into whatever window is in front. Najm draws with its own default fonts, as it
+# does for someone who set none.
 param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$OutputDirectory
@@ -37,17 +38,13 @@ function Save-Shot([IntPtr]$window, [string]$name) {
 
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
 
-# The Windows copy of Cascadia Code has no Arabic; the release does.
+# The built-in Arabic font comes from Cascadia, so its release draws the reference below.
 $fonts = Join-Path $env:RUNNER_TEMP 'cascadia'
 gh release download --repo microsoft/cascadia-code --pattern 'CascadiaCode-*.zip' --dir $fonts
 Expand-Archive (Get-ChildItem $fonts -Filter '*.zip' | Select-Object -First 1).FullName $fonts
-$userFonts = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
-New-Item -ItemType Directory -Force $userFonts | Out-Null
 $font = Get-ChildItem $fonts -Recurse -Filter 'CascadiaMonoNF-Regular.ttf' | Select-Object -First 1
 if (-not $font) { $font = Get-ChildItem $fonts -Recurse -Filter 'CascadiaMonoNF.ttf' | Select-Object -First 1 }
 if (-not $font) { throw 'The Cascadia release has no CascadiaMonoNF font' }
-Copy-Item $font.FullName $userFonts
-reg add 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts' /v 'Cascadia Mono NF (TrueType)' /t REG_SZ /d (Join-Path $userFonts $font.Name) /f | Out-Null
 
 $demo = Join-Path $env:RUNNER_TEMP 'bidi-demo.ps1'
 @'
@@ -68,7 +65,6 @@ Clear-Host
 $directory = Split-Path $Exe
 New-Item -ItemType File -Force (Join-Path $directory 'najm.portable') | Out-Null
 @"
-font-family = Cascadia Mono NF
 font-size = 20
 cursor-style-blink = false
 command = pwsh -NoLogo -NoProfile -NoExit -File $demo
@@ -135,10 +131,10 @@ Start-Sleep -Seconds 8
 Save-Shot $window 'bidi-fullscreen'
 Stop-Process $process -Force
 
-# The oracle: the same words and font drawn by Windows' own text engine, to
+# The oracle: the same words drawn by Windows' own text engine, to
 # tell a font's design from a shaping bug.
 $collection = New-Object System.Drawing.Text.PrivateFontCollection
-$collection.AddFontFile((Join-Path $userFonts $font.Name))
+$collection.AddFontFile($font.FullName)
 $reference = New-Object System.Drawing.Bitmap 900, 240
 $canvas = [System.Drawing.Graphics]::FromImage($reference)
 $canvas.Clear([System.Drawing.Color]::FromArgb(40, 44, 52))
