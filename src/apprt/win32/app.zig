@@ -1326,27 +1326,9 @@ pub const App = struct {
             log.warn("win32 SetProcessShutdownParameters failed err={}", .{windows.GetLastError()});
         }
 
-        // A theme for light or dark can pick the OpenGL driver, and which of the two
-        // applies is known only after `syncStartupConfig` (#810).
-        const driver_settled = !self.config._conditional_set.contains(.theme);
-        if (driver_settled and self.warmsOpenGLDriver()) pixel_format.startDriverWarmUp();
-        errdefer pixel_format.finishDriverWarmUp();
-
-        // Boot the WinRT toast notifier. Failure falls back to the
-        // host banner/log path in `notifications`.
-        // MUST run AFTER `setProcessAumid` so `CreateToastNotifierWithId`
-        // attributes toasts to our AUMID. A test build never creates one, so
-        // no test can reach Action Center; tests give `notifications` a
-        // recorder as its sink instead.
-        const aumid_utf16 = std.unicode.utf8ToUtf16LeStringLiteral("io.github.vette1123.najm");
         internal_os.startup_marks.mark("identity");
-        self.winrt_toast = if (builtin.is_test) null else win32_toast_winrt.WinrtToast.init(core_app.alloc, aumid_utf16) catch |err| blk: {
-            std.log.warn("winrt toast init failed err={}; falling back to host notifications", .{err});
-            break :blk null;
-        };
-        internal_os.startup_marks.mark("toast");
-        const sink: ?notifications.ToastSink = if (self.winrt_toast) |*toast| .winrt(toast) else null;
-        self.notifications = .init(core_app.alloc, sink, self.notificationPanes());
+        // No sink until `startToastNotifier`, after the first window.
+        self.notifications = .init(core_app.alloc, null, self.notificationPanes());
         // A `wgh://activate?...` argument on the command line. Windows never
         // starts noctty with one: a click in Action Center reaches a cold
         // start through COM (`-ToastActivated`, `awaitColdToastActivation`).
@@ -1485,19 +1467,23 @@ pub const App = struct {
         // even if the first image only arrives after a later config reload.
         const startup = self.syncStartupConfig();
         if (!builtin.is_test) wgl.configureAtStartup(startup.use_mesa);
-        if (!driver_settled and self.warmsOpenGLDriver()) pixel_format.startDriverWarmUp();
         self.settings_open_trace = bench_trace.SettingsOpenTrace.init(core_app.alloc);
     }
 
-    /// Whether this launch is about to open an OpenGL window on the system driver, so
-    /// that loading the driver now saves time later. Not in safe mode, which may be
-    /// there because of the driver, and not for a launch that only hands its window to
-    /// the Najm already running.
-    fn warmsOpenGLDriver(self: *const App) bool {
-        if (builtin.is_test or self.safe_mode or self.embedding_mode or self.toast_activated) return false;
-        if (!self.config.@"initial-window" or self.config.renderer != .opengl) return false;
-        if (self.config.@"windows-opengl-driver" == .mesa) return false;
-        return !ipc_server.primaryIsListening(self);
+    /// Boot the WinRT toast notifier. Loading WinRT takes about 17 ms, so it waits
+    /// until the first window is open; a notification before that, or after a failure
+    /// here, is a banner in its window (`notifications`). It must also run after
+    /// `setProcessAumid`, so that `CreateToastNotifierWithId` attributes toasts to our
+    /// AUMID. A test build never creates one, so no test can reach Action Center; tests
+    /// give `notifications` a recorder as its sink instead.
+    fn startToastNotifier(self: *App) void {
+        if (builtin.is_test) return;
+        const aumid_utf16 = std.unicode.utf8ToUtf16LeStringLiteral("io.github.vette1123.najm");
+        self.winrt_toast = win32_toast_winrt.WinrtToast.init(self.core_app.alloc, aumid_utf16) catch |err| {
+            std.log.warn("winrt toast init failed err={}; falling back to host notifications", .{err});
+            return;
+        };
+        self.notifications.sink = .winrt(&self.winrt_toast.?);
     }
 
     /// The end of `init`. Core conditional configuration defaults to light,
@@ -1775,6 +1761,8 @@ pub const App = struct {
         // attempt, so killing the process at the dialog would preserve the
         // failure streak.
         self.recovery_safe_mode_notice.arm(self.recovery_startup.decision);
+
+        self.startToastNotifier();
 
         if (!self.embedding_mode) self.initializeJumpList();
         if (!self.embedding_mode) self.scheduleGlobalHotkeySync();
@@ -2130,8 +2118,6 @@ pub const App = struct {
     }
 
     pub fn terminate(self: *App) void {
-        // A launch that opened no window: the driver must not be loading at exit.
-        pixel_format.finishDriverWarmUp();
         defer self.settings_open_trace.deinit();
         self.stopUndoPruneTimer();
         self.stopQuitTimer();
@@ -10276,8 +10262,6 @@ pub const App = struct {
         // in the product path reads it.
         provenance: pixel_format.WglPixelFormatProvenance,
     } {
-        pixel_format.finishDriverWarmUp();
-        internal_os.startup_marks.mark("gl driver");
         if (self.core_app.first) beginOpenGLStartupDiagnostics();
 
         // GDI can load OPENGL32 by basename during pixel-format selection.
