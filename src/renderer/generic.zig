@@ -1301,8 +1301,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 .display_link = display_link,
             };
 
+            os.startup_marks.mark("swap chain");
             try result.initShaders();
             errdefer result.deinitShaders();
+            os.startup_marks.mark("shaders");
 
             // Ensure our undefined values above are correctly initialized.
             result.updateFontGridUniforms();

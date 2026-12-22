@@ -252,12 +252,13 @@ test("the Ghostty for Windows page carries a full answer", () => {
   assert.ok(words >= 700, `ghostty-for-windows has ${words} words in <main>, floor is 700`);
 });
 
-// Right to left stops at the alternate screen and at IME composition, so "full"
+// Some full-screen text and the line an IME is composing stay as written, so "full"
 // is false, and the page that covers Arabic has to name the limit.
 test("nothing claims more Arabic support than the renderer has", () => {
   const banned = [/full Arabic support/i, /تدعم العربية بالكامل/];
   const arabic = built.find(({ page }) => page.slug === "arabic-terminal-windows/");
-  assert.match(arabic.html, /stay left to right/);
+  assert.match(arabic.html, /<strong>Limits:<\/strong>/);
+  assert.match(arabic.html, /may stay left to right/);
   const readme = readFileSync(join(out, "..", "..", "README.md"), "utf8");
   const sources = built.map(({ page, html }) => [page.slug || "home", html]);
   sources.push(["README.md", readme], ["llms.txt", read("llms.txt")]);

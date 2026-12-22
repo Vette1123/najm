@@ -998,6 +998,7 @@ pub fn init(
         font_size,
     );
     errdefer app.font_grid_set.deref(font_grid_key);
+    internal_os.startup_marks.mark("font grid");
 
     // Build our size struct which has all the sizes we need.
     const size: rendererpkg.Size = size: {
@@ -1298,6 +1299,8 @@ pub fn init(
         log.warn("unable to synchronize initial terminal size before IO thread start: {}", .{err});
     };
     self.syncBenchmarkMemoryGeometry();
+
+    internal_os.startup_marks.mark("surface");
 
     // Start our renderer thread
     self.renderer_thr = try std.Thread.spawn(

@@ -64,7 +64,7 @@ const faqAr = [
   ],
   [
     "هل يعرض نجم العربية من اليمين إلى اليسار؟",
-    "نعم. يعرض نجم العربية من اليمين إلى اليسار في مخرجات الأوامر وعند سطر الأوامر، بحروف موصولة. البرامج التي تملأ الشاشة، مثل vim، تبقى من اليسار إلى اليمين. أضف سطرا واحدا إلى الإعدادات ليستخدم خطا أحادي المسافة يحتوي على العربية.",
+    "نعم. يعرض نجم العربية من اليمين إلى اليسار في مخرجات الأوامر وعند سطر الأوامر، بحروف موصولة. وفي البرامج التي تملأ الشاشة، مثل vim، تنعكس كل عبارة عربية داخل مكانها. ويأتي نجم بخط عربي أحادي المسافة، فلا تحتاج إلى أي إعداد.",
   ],
   [
     "هل نجم مجاني؟",
@@ -162,20 +162,20 @@ export const pages = [
     nav: "Arabic text",
     title: "Arabic in a Windows terminal: right to left, fonts | Najm",
     description:
-      "Najm shows Arabic and Hebrew right to left on Windows, letters joined. Set a monospace font with one config line, and see where the limits are.",
-    updated: "2026-11-01",
+      "Najm shows Arabic and Hebrew right to left on Windows, letters joined, in a built-in monospace font. See how it works and where the limits are.",
+    updated: "2026-12-22",
     faq: [
       [
         "Does Najm display Arabic right to left?",
-        "Yes, in command output and at the prompt, with joined letters. Full-screen apps such as vim stay left to right, because they place every cell themselves.",
+        "Yes, in command output and at the prompt, with joined letters. In full-screen apps such as vim, each Arabic phrase turns round inside the columns the app gave it.",
       ],
       [
         "Why does Arabic look uneven in my terminal?",
-        "Most terminal fonts have no Arabic, so Windows draws it in a proportional font that sits unevenly in the cell grid. Map the Arabic blocks to a monospace font that has them.",
+        "Most terminal fonts have no Arabic, so Windows draws it in a proportional font that sits unevenly in the cell grid. Najm has a monospace Arabic font built in, so its Arabic lines up without setup.",
       ],
       [
         "Which font should I use for Arabic?",
-        "The current release of Cascadia Code from Microsoft's GitHub has Arabic. The copy that ships with Windows does not, so install the release.",
+        "None, in Najm: it has one built in, made from Cascadia Code. In another terminal, install the current Cascadia Code release from Microsoft's GitHub. The copy that ships with Windows has no Arabic.",
       ],
     ],
   },

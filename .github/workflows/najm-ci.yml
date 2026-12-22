@@ -81,3 +81,45 @@ jobs:
           name: chrome-shots
           path: ${{ runner.temp }}/chrome-shots
           if-no-files-found: warn
+
+  # The release build, its cold start step by step beside the last release's,
+  # and the exe itself to measure on a PC with a GPU. Never a pass/fail: a
+  # hosted runner's time is not a user's.
+  startup:
+    if: github.event_name != 'push'
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Keep Zig's cache on the workspace drive
+        shell: pwsh
+        run: '"ZIG_GLOBAL_CACHE_DIR=$env:GITHUB_WORKSPACE\.zig-global-cache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append'
+
+      - name: Build najm.exe as released
+        shell: pwsh
+        run: zig build -Demit-exe=true -Doptimize=ReleaseFast -Dcpu=baseline -Dcustom-shaders=true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: najm-release-build
+          path: zig-out/bin
+          if-no-files-found: error
+
+      - name: Measure cold start against the last release
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'last-release'
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern '*portable*.zip' --dir $old
+          if ($LASTEXITCODE -ne 0) { throw 'No portable build in the last release.' }
+          Expand-Archive (Get-ChildItem $old -Filter *.zip | Select-Object -First 1).FullName (Join-Path $old 'x')
+          $dir = (Get-ChildItem (Join-Path $old 'x') -Recurse -Filter najm.exe | Select-Object -First 1).DirectoryName
+          ./scripts/najm-startup-bench.ps1 -Bin $dir, "$PWD/zig-out/bin" -Runs 15

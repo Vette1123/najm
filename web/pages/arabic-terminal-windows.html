@@ -1,19 +1,23 @@
   <article class="prose">
     <div class="frame">
       <h1>Arabic text in a Windows terminal</h1>
-      <p class="lede">Terminals are built on a grid of equal cells, which suits Latin text and fights Arabic. Najm shows Arabic and Hebrew right to left on that grid, and one config line gives them a monospace font.</p>
+      <p class="lede">Terminals are built on a grid of equal cells, which suits Latin text and fights Arabic. Najm shows Arabic and Hebrew right to left on that grid, in a monospace font that is built in.</p>
 
       <h2>What works today</h2>
       <ul>
         <li><strong>Works:</strong> Arabic and Hebrew read right to left in command output and at the prompt, with joined letters. Numbers and Latin words inside a line keep their own order. The cursor, selection, search and links follow what you see.</li>
         <li><strong>Line direction:</strong> a line that starts with Arabic or Hebrew aligns right. One that starts with Latin, such as a prompt, stays left, and any Arabic inside it still reads correctly.</li>
-        <li><strong>Limits:</strong> full-screen apps such as vim stay left to right, because they place every cell themselves. The line you are composing with an IME stays in typing order until you commit it. Lam-alef is one form in two cells, so a blank cell sits on its left.</li>
+        <li><strong>Full-screen apps:</strong> apps such as vim place every cell themselves, so each Arabic phrase turns round inside the columns it fills. Najm reads the words on the screen to tell an app that writes Arabic as typed from one that already reversed it.</li>
+        <li><strong>Limits:</strong> a full-screen app whose Arabic words have no telling letter (no ة, ى or ال), or are Persian or Urdu, may stay left to right. The line you are composing with an IME stays in typing order until you commit it.</li>
         <li><strong>Turn it off:</strong> set <code>bidi = false</code>.</li>
       </ul>
 
-      <h2>Set the font in three steps</h2>
+      <h2>The built-in Arabic font</h2>
+      <p>Najm draws Arabic, Persian, Urdu, Kurdish, Pashto and Hebrew in its own monospace font, one cell a letter, with لا filling both of its cells. There is nothing to install or set. If your <code>font-family</code> has Arabic letters of its own, those come first.</p>
+
+      <h2>Use another Arabic font</h2>
       <ol>
-        <li>Install the current <a href="https://github.com/microsoft/cascadia-code/releases">Cascadia Code release</a>. The copy that ships with Windows has no Arabic.</li>
+        <li>Install a monospace font that has Arabic, such as the current <a href="https://github.com/microsoft/cascadia-code/releases">Cascadia Code release</a>. The copy that ships with Windows has no Arabic.</li>
         <li>Add this line to <code>%LOCALAPPDATA%\najm\config.ghostty</code>:</li>
       </ol>
       <div class="code"><pre>font-codepoint-map = U+0600-U+06FF,U+0750-U+077F,U+08A0-U+08FF,U+FB50-U+FDFF,U+FE70-U+FEFF=Cascadia Code NF</pre></div>
@@ -21,8 +25,8 @@
         <li>Press <kbd>Ctrl+Shift+,</kbd> to reload the config.</li>
       </ol>
 
-      <h2>Why the font line matters</h2>
-      <p>The default terminal fonts have no Arabic, so Windows draws it in Segoe UI. That font is proportional, so it sits unevenly in the grid. The line above sends every Arabic block to a monospace font that has them, and the text lines up.</p>
+      <h2>Why the font matters</h2>
+      <p>Most terminal fonts have no Arabic, so Windows offers Segoe UI instead. That font is proportional, so it sits unevenly in the grid. A monospace font gives every letter one cell, and the text lines up.</p>
       <p>To see which font each letter comes from, run:</p>
       <div class="code"><pre>najm +show-face --string="مرحبا"</pre></div>
 
