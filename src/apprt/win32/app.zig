@@ -1326,9 +1326,21 @@ pub const App = struct {
             log.warn("win32 SetProcessShutdownParameters failed err={}", .{windows.GetLastError()});
         }
 
+        // Boot the WinRT toast notifier. Failure falls back to the
+        // host banner/log path in `notifications`.
+        // MUST run AFTER `setProcessAumid` so `CreateToastNotifierWithId`
+        // attributes toasts to our AUMID. A test build never creates one, so
+        // no test can reach Action Center; tests give `notifications` a
+        // recorder as its sink instead.
+        const aumid_utf16 = std.unicode.utf8ToUtf16LeStringLiteral("io.github.vette1123.najm");
         internal_os.startup_marks.mark("identity");
-        // No sink until `startToastNotifier`, after the first window.
-        self.notifications = .init(core_app.alloc, null, self.notificationPanes());
+        self.winrt_toast = if (builtin.is_test) null else win32_toast_winrt.WinrtToast.init(core_app.alloc, aumid_utf16) catch |err| blk: {
+            std.log.warn("winrt toast init failed err={}; falling back to host notifications", .{err});
+            break :blk null;
+        };
+        internal_os.startup_marks.mark("toast");
+        const sink: ?notifications.ToastSink = if (self.winrt_toast) |*toast| .winrt(toast) else null;
+        self.notifications = .init(core_app.alloc, sink, self.notificationPanes());
         // A `wgh://activate?...` argument on the command line. Windows never
         // starts noctty with one: a click in Action Center reaches a cold
         // start through COM (`-ToastActivated`, `awaitColdToastActivation`).
@@ -1468,22 +1480,6 @@ pub const App = struct {
         const startup = self.syncStartupConfig();
         if (!builtin.is_test) wgl.configureAtStartup(startup.use_mesa);
         self.settings_open_trace = bench_trace.SettingsOpenTrace.init(core_app.alloc);
-    }
-
-    /// Boot the WinRT toast notifier. Loading WinRT takes about 17 ms, so it waits
-    /// until the first window is open; a notification before that, or after a failure
-    /// here, is a banner in its window (`notifications`). It must also run after
-    /// `setProcessAumid`, so that `CreateToastNotifierWithId` attributes toasts to our
-    /// AUMID. A test build never creates one, so no test can reach Action Center; tests
-    /// give `notifications` a recorder as its sink instead.
-    fn startToastNotifier(self: *App) void {
-        if (builtin.is_test) return;
-        const aumid_utf16 = std.unicode.utf8ToUtf16LeStringLiteral("io.github.vette1123.najm");
-        self.winrt_toast = win32_toast_winrt.WinrtToast.init(self.core_app.alloc, aumid_utf16) catch |err| {
-            std.log.warn("winrt toast init failed err={}; falling back to host notifications", .{err});
-            return;
-        };
-        self.notifications.sink = .winrt(&self.winrt_toast.?);
     }
 
     /// The end of `init`. Core conditional configuration defaults to light,
@@ -1761,8 +1757,6 @@ pub const App = struct {
         // attempt, so killing the process at the dialog would preserve the
         // failure streak.
         self.recovery_safe_mode_notice.arm(self.recovery_startup.decision);
-
-        self.startToastNotifier();
 
         if (!self.embedding_mode) self.initializeJumpList();
         if (!self.embedding_mode) self.scheduleGlobalHotkeySync();
