@@ -4,6 +4,7 @@ One file per finished unit of work. Read the ones touching an area before starti
 
 | Date | Lesson | The one thing |
 |---|---|---|
+| 2026-12-22 | [Arabic font, tab names, startup](2026-12-22-arabic-font-tab-names-and-startup.md) | A probe finds the cost, only the real build shows the gain: two startup changes were timed and taken out |
 | 2026-12-21 | [Every suggestion, and the Zig 0.17.1 sync](2026-12-21-suggestions-and-noctty-zig-017-sync.md) | A best-effort `catch` hides why a feature does nothing: print the exception first |
 | 2026-11-25 | [Release 1.0.18 prep](2026-11-25-release-1-0-18.md) | Najm's latest release is origin's newest `v*` tag; local tags can be Noctty's |
 | 2026-11-25 | [background-blur shows acrylic](2026-11-25-background-blur-acrylic.md) | The backdrop is written in the opacity apply; a Settings Windows note means a disabled control |
