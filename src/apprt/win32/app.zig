@@ -1326,7 +1326,10 @@ pub const App = struct {
             log.warn("win32 SetProcessShutdownParameters failed err={}", .{windows.GetLastError()});
         }
 
-        if (self.warmsOpenGLDriver()) pixel_format.startDriverWarmUp();
+        // A theme for light or dark can pick the OpenGL driver, and which of the two
+        // applies is known only after `syncStartupConfig` (#810).
+        const driver_settled = !self.config._conditional_set.contains(.theme);
+        if (driver_settled and self.warmsOpenGLDriver()) pixel_format.startDriverWarmUp();
         errdefer pixel_format.finishDriverWarmUp();
 
         // Boot the WinRT toast notifier. Failure falls back to the
@@ -1482,6 +1485,7 @@ pub const App = struct {
         // even if the first image only arrives after a later config reload.
         const startup = self.syncStartupConfig();
         if (!builtin.is_test) wgl.configureAtStartup(startup.use_mesa);
+        if (!driver_settled and self.warmsOpenGLDriver()) pixel_format.startDriverWarmUp();
         self.settings_open_trace = bench_trace.SettingsOpenTrace.init(core_app.alloc);
     }
 
