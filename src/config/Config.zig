@@ -3477,6 +3477,25 @@ keybind: Keybinds = .{},
 /// or close the palette.
 @"command-palette-hint": bool = true,
 
+/// List the commands you ran before that match what you are typing, under the
+/// prompt (Najm).
+///
+/// Every match is listed, however many there are: those that start with what
+/// you typed first, then those that hold it, then those with only its letters
+/// in order (`gst` finds `git status`). Press Down to choose one, Enter to run
+/// it, Tab to put it on the line, and Esc to close the list. Until you choose
+/// one, Enter runs what you typed.
+///
+/// It works in shells whose prompt Najm can see: cmd, Git Bash, and bash,
+/// zsh, fish and Nushell with shell integration. PowerShell keeps its own
+/// list (PSReadLine).
+///
+/// The commands come from the history files of bash, zsh and PowerShell, and
+/// from what you run in Najm, which is kept in
+/// `%LOCALAPPDATA%\\najm\\command-history.txt`. A command that starts with a
+/// space or names a password, token or other secret is never kept.
+@"command-suggestions": bool = true,
+
 /// Sets the reporting format for OSC sequences that request color information.
 /// The terminal core supports OSC 10 (foreground), OSC 11 (background), and
 /// OSC 4 (256 color palette) queries. On Windows, ConPTY may intercept OSC 10
@@ -4884,6 +4903,10 @@ fn noteUnopenableDefaultFile(self: *Config, path: []const u8, err: anyerror) All
     try self._replay_steps.append(arena_alloc, .{ .diagnostic = diag });
 }
 
+/// Najm: this process found no config file and wrote the first one, so this is
+/// the first launch. Set on the thread that loads the config at startup.
+pub var created_template: bool = false;
+
 fn writeConfigTemplate(path: []const u8) !void {
     log.info("creating template config file: path={s}", .{path});
     if (std.fs.path.dirname(path)) |dir_path| {
@@ -5171,6 +5194,8 @@ test "writeConfigTemplate writes the template with its path" {
     defer alloc.free(content);
     try std.testing.expect(content.len > 0);
     try std.testing.expect(std.mem.indexOf(u8, content, path) != null);
+    // Najm: the one setting a new install starts with.
+    try std.testing.expect(std.mem.endsWith(u8, content, "\nkeybind = performable:ctrl+v=paste_from_clipboard\n"));
 
     const user_content = "# keep this config\nfont-size = 13\n";
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.ghostty", .data = user_content });
@@ -5247,9 +5272,13 @@ pub fn loadDefaultFiles(self: *Config, alloc: Allocator) !void {
     };
 
     if (!xdg_loaded) {
-        writeConfigTemplate(xdg_path) catch |err| {
+        if (writeConfigTemplate(xdg_path)) {
+            created_template = true;
+            // This launch gets the template's key binding too.
+            _ = self.loadOptionalFile(alloc, xdg_path);
+        } else |err| {
             log.warn("error creating template config file err={}", .{err});
-        };
+        }
     }
 }
 

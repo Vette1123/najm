@@ -750,6 +750,56 @@ pub fn forwardIdentity(env: *EnvMap, include_term: bool) !void {
     if (include_term) try forward(env, &.{"TERM"});
 }
 
+/// Najm: what a WSL bash runs before its first prompt. `wsl.bash` finds this
+/// exact text to take it out again.
+const wsl_prompt_command = "[ ! -r \"$NAJM_WSL_BASH\" ]||. \"$NAJM_WSL_BASH\"";
+
+/// Najm: give the bash that WSL starts its shell integration, which marks the
+/// prompt. The argv is WSL's own, so it goes in through the environment:
+/// `PROMPT_COMMAND` sources `shell-integration/bash/wsl.bash` under the path
+/// WSL sees it at (`/p`). Another shell ignores it. Leaves a `PROMPT_COMMAND`
+/// the user already has in Windows alone.
+pub fn forwardIntegration(alloc: Allocator, env: *EnvMap, resource_dir: []const u8) !void {
+    if (env.get("PROMPT_COMMAND") != null) return;
+    const existing = env.get("WSLENV") orelse "";
+    if (listed(existing, "PROMPT_COMMAND") or listed(existing, "NAJM_WSL_BASH")) return;
+
+    const script = try std.fs.path.join(alloc, &.{ resource_dir, "shell-integration", "bash", "wsl.bash" });
+    defer alloc.free(script);
+    const separator = if (existing.len == 0 or existing[existing.len - 1] == ':') "" else ":";
+    const merged = try std.fmt.allocPrint(alloc, "{s}{s}PROMPT_COMMAND/u:NAJM_WSL_BASH/up", .{ existing, separator });
+    defer alloc.free(merged);
+    try env.put("NAJM_WSL_BASH", script);
+    try env.put("PROMPT_COMMAND", wsl_prompt_command);
+    try env.put("WSLENV", merged);
+}
+
+test "forwardIntegration hands WSL the script as a path and keeps the user's own list" {
+    const alloc = std.testing.allocator;
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+    try env.put("WSLENV", "GOPATH/l");
+    try forwardIntegration(alloc, &env, "C:\\Najm\\share");
+    try std.testing.expectEqualStrings("GOPATH/l:PROMPT_COMMAND/u:NAJM_WSL_BASH/up", env.get("WSLENV").?);
+    try std.testing.expect(std.mem.endsWith(u8, env.get("NAJM_WSL_BASH").?, "wsl.bash"));
+    // The script takes this text back out, so the two must agree.
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        @embedFile("../shell-integration/bash/wsl.bash"),
+        "__najm_call='" ++ wsl_prompt_command ++ "'\n",
+    ) != null);
+}
+
+test "forwardIntegration leaves a PROMPT_COMMAND the user set alone" {
+    const alloc = std.testing.allocator;
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+    try env.put("PROMPT_COMMAND", "history -a");
+    try forwardIntegration(alloc, &env, "C:\\Najm\\share");
+    try std.testing.expectEqualStrings("history -a", env.get("PROMPT_COMMAND").?);
+    try std.testing.expectEqual(null, env.get("WSLENV"));
+}
+
 /// The other half of `forwardIdentity`, for a TERM noctty chose: when the
 /// distribution has an entry for `probe.term`, make it the `TERM` of `env` and
 /// list it. That is not the `TERM` the Windows side settled on, which depends

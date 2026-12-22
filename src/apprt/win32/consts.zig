@@ -347,6 +347,7 @@ pub const DT_NOPREFIX = 0x00000800;
 pub const DT_NOCLIP = 0x00000100;
 pub const DT_END_ELLIPSIS = 0x00008000;
 pub const DT_LEFT = 0x00000000;
+pub const DT_RIGHT = 0x00000002;
 pub const GGI_MARK_NONEXISTING_GLYPHS: u32 = 0x0001;
 
 pub const WM_THEMECHANGED = 0x031A;
@@ -392,6 +393,8 @@ pub const PANE_LABEL_TIMER_ID: UINT_PTR = 0x77684709; // "whgT9" in 32-bit hex
 pub const TAB_SPIN_TIMER_ID: UINT_PTR = 0x77684708; // "whgT8" in 32-bit hex
 pub const TAB_SPIN_TIMER_INTERVAL_MS: UINT = 33;
 pub const TASKBAR_RETRY_TIMER_ID: UINT_PTR = 0x7768470A; // Najm: whgT8 is TAB_SPIN_TIMER_ID
+/// A pane waiting for its shell to echo a key; see `suggest_popup.refresh`.
+pub const SUGGEST_TIMER_ID: UINT_PTR = 0x7768470B;
 pub const RESIZE_SETTLE_REPAINT_TICKS: u8 = 12;
 pub const FW_NORMAL: i32 = 400;
 pub const DEFAULT_CHARSET: u8 = 1;

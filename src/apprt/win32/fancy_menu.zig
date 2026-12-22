@@ -760,11 +760,16 @@ fn isMenuWindow(hwnd: HWND) bool {
 }
 
 fn styleMenuWindow(hwnd: HWND, style: Style) void {
-    const dark: BOOL = if (style.is_dark) 1 else 0;
+    stylePopup(hwnd, style.is_dark, style.border);
+}
+
+/// Give a popup window the menus' rounded corners, shadow and border.
+pub fn stylePopup(hwnd: HWND, is_dark: bool, border_color: u32) void {
+    const dark: BOOL = if (is_dark) 1 else 0;
     _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, @ptrCast(&dark), @sizeOf(BOOL));
     const corner: u32 = DWMWCP_ROUND;
     _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, @ptrCast(&corner), @sizeOf(u32));
-    const border: u32 = style.border;
+    const border: u32 = border_color;
     _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, @ptrCast(&border), @sizeOf(u32));
 }
 

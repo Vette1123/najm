@@ -208,6 +208,11 @@ pub fn launchesWsl(self: *const Exec) bool {
     return self.subprocess.wsl_launch;
 }
 
+/// The shell this pane started with integration, if any (`Subprocess.shell`).
+pub fn integratedShell(self: *const Exec) ?shell_integration.Shell {
+    return self.subprocess.shell;
+}
+
 /// The distribution named by `-d`/`--distribution` in this pane's `wsl.exe`
 /// launch command, or null when the pane is not WSL or its distribution is
 /// implicit (`Subprocess.wsl_distro`).
@@ -912,6 +917,10 @@ const Subprocess = struct {
     /// surface may read it on its own thread (`Exec.wslDistro`).
     wsl_distro: ?[]const u8 = null,
 
+    /// Najm: the shell integration was injected into. Set by `init` and never
+    /// changed, so the surface may read it on its own thread (`Exec.integratedShell`).
+    shell: ?shell_integration.Shell = null,
+
     rt_pre_exec_info: Command.RtPreExecInfo,
     rt_post_fork_info: Command.RtPostForkInfo,
     windows_job_object_plan: WindowsJobObjectPlan,
@@ -1083,6 +1092,7 @@ const Subprocess = struct {
             }
         }
 
+        var integrated_shell: ?shell_integration.Shell = null;
         // Setup our shell integration, if we can.
         const shell_command: configpkg.Command = shell: {
             const configured_shell_command: configpkg.Command =
@@ -1142,6 +1152,7 @@ const Subprocess = struct {
                 .{integration.shell},
             );
 
+            integrated_shell = integration.shell;
             break :shell integration.command;
         };
 
@@ -1280,6 +1291,9 @@ const Subprocess = struct {
         else
             false;
         if (wsl_launch) try wsl_env.forwardIdentity(&env, term_overridden);
+        if (wsl_launch and cfg.shell_integration != .none) if (cfg.resources_dir) |dir| {
+            try wsl_env.forwardIntegration(alloc, &env, dir);
+        };
         const wsl_distro: ?[]const u8 = if (wsl_argv) |argv| distro: {
             if (exec_command.windows_cmd_shell and !wsl_env.canProbeShell(exec_command.args[2])) break :distro null;
             break :distro wsl_env.explicitDistribution(argv);
@@ -1310,6 +1324,7 @@ const Subprocess = struct {
             .wsl_probe = wsl_probe,
             .wsl_launch = wsl_launch,
             .wsl_distro = wsl_distro,
+            .shell = integrated_shell,
 
             // Should be initialized with initTerminal call.
             .grid_size = .{},

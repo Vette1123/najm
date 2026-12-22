@@ -5,8 +5,8 @@
 #
 #   {[path]s}
 #
-# The template does not set any default options, since noctty ships
-# with sensible defaults for all options.
+# The template sets one option, at the end of this file: Ctrl+V pastes.
+# Everything else keeps its default.
 # Note that you should not paste the output of `najm +show-config
 # --default` into your config: some default options actually conflict with each other
 # when explicitly set in a configuration file. Instead, only set the
@@ -49,3 +49,8 @@
 # # which is explained in the docs for that config option.
 # # Just for example:
 # resize-overlay-duration = 4s 200ms
+
+# Ctrl+V pastes, as in other Windows programs. When the clipboard holds no text
+# the program gets the key. Delete this line if you use Ctrl+V in vim or
+# another program; Ctrl+Shift+V always pastes.
+keybind = performable:ctrl+v=paste_from_clipboard

@@ -578,6 +578,10 @@ comptime {
     }
 }
 
+/// Najm: what Appearance says on the first launch. Two lines at most, as
+/// `placeholderText`.
+const welcome_text = "Welcome to Najm. Pick a font and a theme: the terminal behind shows them as you choose. Save keeps them, and closing this changes nothing.";
+
 fn clickedButton(id: usize, notify: u16, expected_id: usize) bool {
     return id == expected_id and notify == BN_CLICKED;
 }
@@ -2593,6 +2597,8 @@ pub const SettingsWindow = struct {
     /// How long each step of the last `open` took, when the App's
     /// `NOCTTY_SETTINGS_OPEN_TRACE` is on; the App writes and empties it.
     creation_stamps: bench_trace.SettingsCreationStamps = .{},
+    /// Najm: opened by the first launch (`openWelcome`).
+    welcome: bool = false,
     hwnd: ?HWND = null,
     /// The form's own window (`viewport_class_name`): every field, its label
     /// and the help text are its children, so its client area is what clips
@@ -4840,6 +4846,7 @@ pub const SettingsWindow = struct {
         self.releaseResetUiaProviders();
         self.forgetDefaults();
         self.hwnd = null;
+        self.welcome = false;
         self.forgetFormWindows();
         self.text_header = null;
         self.text_summary = null;
@@ -5921,7 +5928,7 @@ pub const SettingsWindow = struct {
     }
 
     fn summaryText(self: *const SettingsWindow, buf: []u8) []const u8 {
-        if (!self.search_query.active()) return self.active_section.placeholderText();
+        if (!self.search_query.active()) return self.introText();
         return searchSummaryText(buf, &self.search_counts, self.search_total, self.active_section);
     }
 
@@ -7879,6 +7886,20 @@ pub const SettingsWindow = struct {
         self.showSection(section, true);
     }
 
+    /// Najm: open on the look of the terminal, with a word of welcome, for the
+    /// first launch (`App.welcomeFirstRun`).
+    pub fn openWelcome(self: *SettingsWindow) !void {
+        self.welcome = true;
+        errdefer self.welcome = false;
+        try self.openSection(.appearance);
+    }
+
+    /// The line under the section's title.
+    fn introText(self: *const SettingsWindow) []const u8 {
+        if (self.welcome and self.active_section == .appearance) return welcome_text;
+        return self.active_section.placeholderText();
+    }
+
     /// Bring the settings window up. Idempotent: a subsequent open
     /// with a live HWND brings the existing window to the foreground
     /// instead of duplicating it.
@@ -8066,7 +8087,7 @@ pub const SettingsWindow = struct {
         // action bar's run (the last in z-order) and lets the arrows wrap
         // within the bar instead of reaching these statics.
         self.text_header = self.finishChild(makeStatic(hwnd, hinstance, self.active_section.headerText(), WS_VISIBLE | WS_GROUP), self.header_font, .control);
-        self.text_summary = self.finishChild(makeStatic(hwnd, hinstance, self.active_section.placeholderText(), WS_VISIBLE), self.secondary_font, .control);
+        self.text_summary = self.finishChild(makeStatic(hwnd, hinstance, self.introText(), WS_VISIBLE), self.secondary_font, .control);
         self.text_status = self.finishChild(makeStatic(hwnd, hinstance, status_text, WS_VISIBLE), self.statusFont(), .control);
         self.rememberStatusLine(status_text);
         // The search field: first in the Tab order, a group of its own (the
@@ -16499,14 +16520,20 @@ test "settings every page's intro fits its two-line box at the smallest window" 
             defer {
                 if (previous) |font| _ = SelectObject(hdc, font);
             }
-            for (std.enums.values(Section)) |section| {
+            const Intro = struct { name: []const u8, text: []const u8 };
+            var intros: [section_count + 1]Intro = undefined;
+            for (std.enums.values(Section), intros[0..section_count]) |section, *intro| {
+                intro.* = .{ .name = @tagName(section), .text = section.placeholderText() };
+            }
+            intros[section_count] = .{ .name = "welcome", .text = welcome_text };
+            for (intros) |intro| {
                 var buffer: [512:0]u16 = undefined;
-                const length = try std.unicode.utf8ToUtf16Le(&buffer, section.placeholderText());
+                const length = try std.unicode.utf8ToUtf16Le(&buffer, intro.text);
                 buffer[length] = 0;
                 var measure: RECT = .{ .left = 0, .top = 0, .right = box.right - box.left, .bottom = 0 };
                 _ = DrawTextW(hdc, &buffer, @intCast(length), &measure, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
                 if (measure.bottom > box.bottom - box.top) {
-                    std.debug.print("{s}: {d} px of text in a {d} px box\n", .{ @tagName(section), measure.bottom, box.bottom - box.top });
+                    std.debug.print("{s}: {d} px of text in a {d} px box\n", .{ intro.name, measure.bottom, box.bottom - box.top });
                     return error.TestUnexpectedResult;
                 }
             }

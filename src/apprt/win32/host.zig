@@ -248,6 +248,7 @@ const win32_structural_history = @import("../win32_structural_history.zig");
 const win32_tab_drop_zones = @import("../win32_tab_drop_zones.zig");
 const win32_tab_tooltip = @import("../win32_tab_tooltip.zig");
 const pane_label = @import("pane_label.zig");
+const suggest_popup = @import("suggest_popup.zig");
 const win32_tab_visual = @import("../win32_tab_visual.zig");
 const win32_theme = @import("../win32_theme.zig");
 const win32_tween = @import("../win32_tween.zig");
@@ -1292,6 +1293,8 @@ pub const Host = struct {
     /// tooltip's class, so it paints the same card; top level for the same
     /// reason the tooltip is (`presentTooltip`).
     pane_label_hwnd: ?HWND = null,
+    /// Najm: the suggestion list of the pane being typed in.
+    suggest: suggest_popup.Popup = .{},
     pane_label_uia_provider: ?*win32_uia.ChromeControlProvider = null,
     /// What the label shows; null while it is hidden.
     pane_label_kind: ?pane_label.Kind = null,
@@ -3820,6 +3823,10 @@ pub const Host = struct {
         destroyChildWindow(&self.tab_tooltip_hwnd);
         detachChromeControlProvider(self.app, &self.pane_label_uia_provider);
         destroyChildWindow(&self.pane_label_hwnd);
+        self.suggest.hide();
+        detachChromeControlProvider(self.app, &self.suggest.uia);
+        destroyChildWindow(&self.suggest.hwnd);
+        self.suggest.deinit(self.app.core_app.alloc);
         self.tab_tooltip_tab_id = null;
 
         self.hovered_button_hwnd = null;
