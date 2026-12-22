@@ -1287,6 +1287,76 @@ pub fn chooseRealPixelFormat(
     return enumerateClassicPixelFormat(hdc);
 }
 
+/// The driver warm-up of a launch. UI thread only, like everything that starts or
+/// waits for it.
+var driver_warm_up: ?std.Thread = null;
+
+/// Load the system OpenGL driver on a thread of its own, while the UI thread is still
+/// setting up the app. The first pixel format and the first context of a process load
+/// the vendor's driver, which took about 180 ms on an NVIDIA PC and is the longest step
+/// of a launch; the window's own context then takes about 40 ms. `finishDriverWarmUp`
+/// must run before the UI thread enters WGL, and before the process exits. A failure is
+/// silent: the window's own context meets it again and reports it.
+pub fn startDriverWarmUp() void {
+    std.debug.assert(driver_warm_up == null);
+    driver_warm_up = std.Thread.spawn(.{}, warmUpDriver, .{}) catch |err| {
+        log.debug("OpenGL driver warm-up not started err={}", .{err});
+        return;
+    };
+}
+
+pub fn finishDriverWarmUp() void {
+    const thread = driver_warm_up orelse return;
+    driver_warm_up = null;
+    thread.join();
+}
+
+fn warmUpDriver() void {
+    const role_scope = thread_role.enter(.{ .worker = "gl-warm-up" });
+    defer role_scope.exit();
+    // The error mode is per thread, and a driver DLL that cannot load must not show
+    // Windows' own dialog.
+    var suppression = gl_startup.suppressStartupLoaderErrorDialogs();
+    defer suppression.restore();
+    if (!wgl.ensureLoaded()) return;
+
+    // Never shown, and gone before the window's own context is made. A system class:
+    // Najm's window procedures belong to the UI thread.
+    const hwnd = CreateWindowExW(
+        0,
+        std.unicode.utf8ToUtf16LeStringLiteral("STATIC"),
+        std.unicode.utf8ToUtf16LeStringLiteral(""),
+        c.WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        null,
+        null,
+        null,
+        null,
+    ) orelse return;
+    defer _ = DestroyWindow(hwnd);
+    const hdc = GetDC(hwnd) orelse return;
+    defer _ = ReleaseDC(hwnd, hdc);
+    const pfd = defaultPixelFormatDescriptor();
+    const index = ChoosePixelFormat(hdc, &pfd);
+    if (index == 0 or SetPixelFormat(hdc, index, &pfd) == 0) return;
+    const hglrc = wglCreateContext(hdc) orelse return;
+    defer _ = wglDeleteContext(hglrc);
+    if (wglMakeCurrent(hdc, hglrc) != 0) _ = wglMakeCurrent(null, null);
+}
+
+test "the driver warm-up ends before the window's own OpenGL, and only once" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    startDriverWarmUp();
+    try std.testing.expect(driver_warm_up != null);
+    finishDriverWarmUp();
+    try std.testing.expect(driver_warm_up == null);
+    // Every later context, and the exit, pass through here too.
+    finishDriverWarmUp();
+}
+
 test "win32 pixel format descriptor omits unused depth and stencil" {
     const pfd = defaultPixelFormatDescriptor();
     try std.testing.expectEqual(

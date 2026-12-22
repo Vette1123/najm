@@ -9,7 +9,8 @@ write `<trace>.marks` (src/os/startup_marks.zig). Nothing is shown, no real conf
   pwsh -NoProfile -File scripts/najm-startup-bench.ps1 -Bin <dir A>,<dir B> [-Config <file>] [-Runs 9]
 
 Limits: a private desktop is not composed by DWM, so compare the variants with each other, not
-with a visible run.
+with a visible run. Only OpenGL reports a first frame there: a PC without OpenGL 4.3, or
+`renderer = d3d11`, ends in no first frame.
 #>
 [CmdletBinding()]
 param(
@@ -20,6 +21,9 @@ param(
     [switch] $KeepTrace
 )
 $ErrorActionPreference = 'Stop'
+# `pwsh -File` passes A,B as one string.
+$Bin = @($Bin -split ',')
+$Config = @($Config -split ',')
 . (Join-Path $PSScriptRoot '..\test\windows\interactive-win11-hidden-desktop-lib.ps1')
 $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
 [void](New-Item -ItemType Directory -Path $Scratch)
@@ -82,4 +86,12 @@ foreach ($v in $variants) {
         $before = $t
     }
 }
-if ($KeepTrace) { "traces: $Scratch" } else { Remove-Item -LiteralPath $Scratch -Recurse -Force }
+if ($KeepTrace) { "traces: $Scratch" } else {
+    # OpenConsole.exe can outlive its najm.exe for a moment.
+    foreach ($try in 1..20) {
+        Remove-Item -LiteralPath $Scratch -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $Scratch)) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (Test-Path -LiteralPath $Scratch) { Write-Warning "Could not remove $Scratch" }
+}

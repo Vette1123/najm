@@ -82,10 +82,10 @@ jobs:
           path: ${{ runner.temp }}/chrome-shots
           if-no-files-found: warn
 
-  # The release build, its cold start step by step beside the last release's,
-  # and the exe itself to measure on a PC with a GPU. Never a pass/fail: a
-  # hosted runner's time is not a user's.
-  startup:
+  # The release build, to measure with scripts/najm-startup-bench.ps1 on a PC with a GPU.
+  # Not measured here: a hosted runner has no OpenGL 4.3, so Najm draws with Direct3D 11
+  # there, which never presents on a private desktop.
+  release-build:
     if: github.event_name != 'push'
     runs-on: windows-latest
     continue-on-error: true
@@ -110,16 +110,3 @@ jobs:
           name: najm-release-build
           path: zig-out/bin
           if-no-files-found: error
-
-      - name: Measure cold start against the last release
-        timeout-minutes: 8
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $old = Join-Path $env:RUNNER_TEMP 'last-release'
-          gh release download --repo $env:GITHUB_REPOSITORY --pattern '*portable*.zip' --dir $old
-          if ($LASTEXITCODE -ne 0) { throw 'No portable build in the last release.' }
-          Expand-Archive (Get-ChildItem $old -Filter *.zip | Select-Object -First 1).FullName (Join-Path $old 'x')
-          $dir = (Get-ChildItem (Join-Path $old 'x') -Recurse -Filter najm.exe | Select-Object -First 1).DirectoryName
-          ./scripts/najm-startup-bench.ps1 -Bin $dir, "$PWD/zig-out/bin" -Runs 15
