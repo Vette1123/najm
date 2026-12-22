@@ -1326,6 +1326,9 @@ pub const App = struct {
             log.warn("win32 SetProcessShutdownParameters failed err={}", .{windows.GetLastError()});
         }
 
+        if (self.warmsOpenGLDriver()) pixel_format.startDriverWarmUp();
+        errdefer pixel_format.finishDriverWarmUp();
+
         // Boot the WinRT toast notifier. Failure falls back to the
         // host banner/log path in `notifications`.
         // MUST run AFTER `setProcessAumid` so `CreateToastNotifierWithId`
@@ -1480,6 +1483,17 @@ pub const App = struct {
         const startup = self.syncStartupConfig();
         if (!builtin.is_test) wgl.configureAtStartup(startup.use_mesa);
         self.settings_open_trace = bench_trace.SettingsOpenTrace.init(core_app.alloc);
+    }
+
+    /// Whether this launch is about to open an OpenGL window on the system driver, so
+    /// that loading the driver now saves time later. Not in safe mode, which may be
+    /// there because of the driver, and not for a launch that only hands its window to
+    /// the Najm already running.
+    fn warmsOpenGLDriver(self: *const App) bool {
+        if (builtin.is_test or self.safe_mode or self.embedding_mode or self.toast_activated) return false;
+        if (!self.config.@"initial-window" or self.config.renderer != .opengl) return false;
+        if (self.config.@"windows-opengl-driver" == .mesa) return false;
+        return !ipc_server.primaryIsListening(self);
     }
 
     /// The end of `init`. Core conditional configuration defaults to light,
@@ -2112,6 +2126,8 @@ pub const App = struct {
     }
 
     pub fn terminate(self: *App) void {
+        // A launch that opened no window: the driver must not be loading at exit.
+        pixel_format.finishDriverWarmUp();
         defer self.settings_open_trace.deinit();
         self.stopUndoPruneTimer();
         self.stopQuitTimer();
@@ -10256,6 +10272,8 @@ pub const App = struct {
         // in the product path reads it.
         provenance: pixel_format.WglPixelFormatProvenance,
     } {
+        pixel_format.finishDriverWarmUp();
+        internal_os.startup_marks.mark("gl driver");
         if (self.core_app.first) beginOpenGLStartupDiagnostics();
 
         // GDI can load OPENGL32 by basename during pixel-format selection.
