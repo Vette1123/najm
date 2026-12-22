@@ -1055,7 +1055,7 @@ test "SharedGridSet builds a grid that names no font without a font scan" {
 }
 
 test "SharedGridSet draws Arabic and Hebrew with the built-in font, one cell a letter" {
-    if (font.options.backend != .freetype and font.options.backend != .freetype_windows)
+    if (comptime font.options.backend != .windows_freetype)
         return error.SkipZigTest;
     const testing = std.testing;
     const alloc = testing.allocator;
