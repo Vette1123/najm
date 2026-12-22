@@ -13,6 +13,7 @@ const input = @import("../../input.zig");
 const global = @import("../../global.zig");
 const thread_role = @import("../../sync/thread_role.zig");
 const win32 = @import("../win32.zig");
+const win32_theme = @import("../win32_theme.zig");
 const win32_types = @import("../win32_types.zig");
 const win32_uia = @import("../win32_uia/mod.zig");
 const c = @import("consts.zig");
@@ -486,6 +487,10 @@ fn show(host: *Host, surface: *Surface, typed: []const u8) !void {
     popup.rows = spot.rows;
 
     const hwnd = popup.hwnd orelse try create(host, host_hwnd);
+    if (!popup.visible) {
+        const theme = listTheme(host);
+        fancy_menu.stylePopup(hwnd, theme.is_dark, theme.overlay_border);
+    }
     _ = sys.SetWindowPos(
         hwnd,
         null,
@@ -530,8 +535,6 @@ fn create(host: *Host, host_hwnd: HWND) !HWND {
     ) orelse return child_window.lastError();
     child_window.setWindowData(hwnd, host);
     host.suggest.hwnd = hwnd;
-    const theme = &host.app.resolved_theme;
-    fancy_menu.stylePopup(hwnd, theme.is_dark, theme.overlay_border);
     host.suggest.uia = host.createChromeUiaProvider(hwnd, .{
         .ctx = @ptrCast(host),
         .role = .live_text,
@@ -625,6 +628,15 @@ test "suggest popup: a click names the row under it, not the key line" {
     try std.testing.expectEqual(@as(?usize, null), rowAt(2, 4, 20, 5, 3, 50));
 }
 
+/// The list lies on its pane, so it takes the pane's background. High Contrast
+/// keeps the system's colours.
+fn listTheme(host: *Host) win32_theme.ThemeColors {
+    const theme = &host.app.resolved_theme;
+    if (win32.isHighContrastActive()) return theme.*;
+    const surface = host.suggest.surface orelse return theme.*;
+    return win32.terminalPopupTheme(theme, surface.tab_background);
+}
+
 fn paint(host: *Host, hwnd: HWND, screen: HDC) void {
     var client: RECT = undefined;
     if (sys.GetClientRect(hwnd, &client) == 0) return;
@@ -637,7 +649,7 @@ fn paint(host: *Host, hwnd: HWND, screen: HDC) void {
     };
 
     const popup = &host.suggest;
-    const theme = &host.app.resolved_theme;
+    const theme = listTheme(host);
     gdi.fillSolidRect(hdc, client, theme.overlay_bg);
     _ = sys.SetBkMode(hdc, c.TRANSPARENT);
     const previous = if (host.preview_font) |font| sys.SelectObject(hdc, font) else null;
