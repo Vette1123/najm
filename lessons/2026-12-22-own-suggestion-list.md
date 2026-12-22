@@ -15,6 +15,9 @@
   list was a white slab on it. What lies on the terminal takes the terminal's colours
   (`terminalPopupTheme`), as the active tab does.
 - An empty `lfFaceName` with `FIXED_PITCH` was thought to give a good fixed font. GDI gives Courier New.
+- The release was tagged by hand in one chained command. The merge request timed out, the chain went on,
+  and v1.0.22 landed on the 1.0.21 code. The build was cancelled before it published. Merge first, look,
+  then tag in a separate step that stops unless `origin/main` is the tested tree and holds the notes.
 
 ## What worked
 
