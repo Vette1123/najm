@@ -153,7 +153,7 @@ pub fn shellTitle(buf: []u8, title: []const u8, pwd: ?[]const u8) []const u8 {
     const own = if (std.mem.startsWith(u8, title, admin)) title[admin.len..] else title;
     if (own.len < 4 or !std.ascii.isAlphabetic(own[0]) or own[1] != ':' or !isSlash(own[2]))
         return if (own.len == 0) title else own;
-    const exe = std.ascii.indexOfIgnoreCase(own, ".exe") orelse return own;
+    const exe = std.ascii.findIgnoreCase(own, ".exe") orelse return own;
     const rest = own[exe + ".exe".len ..];
     const running = " - ";
     if (std.mem.startsWith(u8, rest, running) and rest.len > running.len)
