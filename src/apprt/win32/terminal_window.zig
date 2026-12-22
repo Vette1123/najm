@@ -190,6 +190,7 @@ const palette_list_class_name = win32.palette_list_class_name;
 const prompt_button_class = child_window.prompt_button_class;
 const prompt_label_class = child_window.prompt_label_class;
 const runOnHiddenDesktop = win32.runOnHiddenDesktop;
+const suggest_popup = @import("suggest_popup.zig");
 const thread_role = @import("../../sync/thread_role.zig");
 const toastTestSplit = win32.toastTestSplit;
 const uninitializedInertStorage = win32.uninitializedInertStorage;
@@ -4422,6 +4423,7 @@ pub const Surface = struct {
         surface: *Surface,
 
         pub fn keyCallback(self: KeyTarget, event: input.KeyEvent) !CoreSurface.InputEffect {
+            if (suggest_popup.keyPressed(self.surface, event)) return .consumed;
             if (isProgramKeyInput(event)) self.surface.noteProgramInput();
             return self.surface.core_surface.keyCallback(event);
         }
@@ -4733,6 +4735,7 @@ pub const Surface = struct {
 
         const button = mouseButtonFromMessage(msg) orelse return true;
         const state = mouseButtonStateFromMessage(msg) orelse return true;
+        if (self.host) |host| host.suggest.leave(self);
         const mods = mouseModsFromWParam(wParam);
 
         self.cursor_pos = cursorPosFromLParam(lParam);
@@ -4802,6 +4805,7 @@ pub const Surface = struct {
 
     pub fn handleMouseWheel(self: *Surface, scroll: NormalizedWheelScroll) void {
         if (!self.core_initialized) return;
+        if (self.host) |host| host.suggest.leave(self);
         self.noteProgramInput();
         if (self.scrollbarScrollable()) {
             const now_ms = sys.GetTickCount64();
@@ -4827,6 +4831,7 @@ pub const Surface = struct {
         self.destroy_on_wm_destroy = false;
         self.deferred_char.clear();
         self.closeQuickSelect(false);
+        if (self.host) |host| host.suggest.leave(self);
 
         if (self.terminal_accessibility) |session| {
             self.core_surface.setTerminalOutputInterested(false);

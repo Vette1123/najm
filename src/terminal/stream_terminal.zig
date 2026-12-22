@@ -3731,6 +3731,35 @@ test "semantic prompt fresh line" {
     try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.y);
 }
 
+test "promptInputString reads what is typed at the prompt, up to the cursor" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 10, .rows = 10 });
+    defer t.deinit(testing.allocator);
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = .init(&t) });
+    defer s.deinit();
+
+    const Case = struct { bytes: []const u8, typed: ?[]const u8 };
+    for ([_]Case{
+        .{ .bytes = "output", .typed = null },
+        .{ .bytes = "\r\n\x1b]133;A\x07$ \x1b]133;B\x07", .typed = "" },
+        .{ .bytes = "git st", .typed = "git st" },
+        // Past the edge of the row, where the line wraps.
+        .{ .bytes = "atus -s", .typed = "git status -s" },
+        // A letter the shell rubbed out is a space, not input.
+        .{ .bytes = "\x08 \x08", .typed = "git status -" },
+        // In the middle of the line, taking a suggestion would mangle it.
+        .{ .bytes = "\x1b[2D", .typed = null },
+        .{ .bytes = "\x1b[2C\r\n\x1b]133;C\x07done", .typed = null },
+    }, 0..) |case, i| {
+        s.nextSlice(case.bytes);
+        const typed = try t.screens.active.promptInputString(testing.allocator);
+        defer if (typed) |v| testing.allocator.free(v);
+        errdefer std.debug.print("case {}: {?s}\n", .{ i, typed });
+        if (case.typed) |want| {
+            try testing.expectEqualStrings(want, typed orelse return error.TestExpectedInput);
+        } else try testing.expectEqual(null, typed);
+    }
+}
+
 test "semantic prompt fresh line new prompt" {
     var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 10, .rows = 10 });
     defer t.deinit(testing.allocator);

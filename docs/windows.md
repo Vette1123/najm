@@ -1987,7 +1987,19 @@ results match and what Enter does; `command-palette-hint = false` hides it
 and makes the palette one row shorter. A message shown while the palette is
 open (a help answer, an action that could not run, a notification that falls
 back to a message) brings that row back until you type again or close the
-palette. The native Settings window stages edits until Save
+palette.
+
+At the prompt of cmd, Git Bash, a WSL bash, zsh, fish or Nushell, Najm lists
+every command you ran before that matches what you type: Down chooses, Enter
+runs, Tab puts it on the line and Esc closes the list. PowerShell keeps its
+own list. `command-suggestions = false` turns Najm's list off.
+
+On the first launch, with no config file yet, Settings opens on Appearance so
+you can pick a font and a theme and see them in the terminal behind it. The
+config file it starts you with makes Ctrl+V paste; an existing config file is
+left as it is.
+
+The native Settings window stages edits until Save
 (or Discard changes, which first asks how many fields would be lost) and
 patches your config without rewriting unrelated text. While you edit, Window
 theme and Background opacity preview in the open windows; the other fields,

@@ -3583,6 +3583,42 @@ fn resolvePathForOpening(
     return .{ .path = resolved };
 }
 
+/// Najm: whether this pane's shell shows a suggestion list of its own, as
+/// PowerShell's PSReadLine does.
+pub fn shellListsSuggestions(self: *const Surface) bool {
+    return switch (self.io.backend) {
+        .exec => |*exec| exec.integratedShell() == .powershell,
+    };
+}
+
+/// Najm: what is typed at the shell's prompt, up to the cursor
+/// (`Screen.promptInputString`). Null in a full-screen program and while the
+/// user looks at the scrollback. The caller frees it.
+pub fn typedCommand(self: *Surface, alloc: Allocator) Allocator.Error!?[:0]const u8 {
+    self.renderer_state.lockDemand();
+    defer self.renderer_state.unlockDemand();
+    const screens = &self.io.terminal.screens;
+    if (screens.active_key != .primary or !screens.active.viewportIsBottom()) return null;
+    return screens.active.promptInputString(alloc);
+}
+
+/// Najm: write `data` to the program as typed, not as a paste.
+pub fn sendInput(self: *Surface, data: []const u8) !void {
+    self.queueIo(try termio.Message.writeReq(self.alloc, data), .unlocked);
+}
+
+/// Najm: the cursor's cell in the pane's own pixels.
+pub fn cursorRect(self: *Surface) struct { left: i32, top: i32, right: i32, bottom: i32 } {
+    self.renderer_state.lockDemand();
+    defer self.renderer_state.unlockDemand();
+    const cursor = self.io.terminal.screens.active.cursor;
+    const width: i32 = @intCast(self.size.cell.width);
+    const height: i32 = @intCast(self.size.cell.height);
+    const left = @as(i32, @intCast(self.size.padding.left)) + @as(i32, cursor.x) * width;
+    const top = @as(i32, @intCast(self.size.padding.top)) + @as(i32, cursor.y) * height;
+    return .{ .left = left, .top = top, .right = left + width, .bottom = top + height };
+}
+
 /// Whether this pane runs WSL, as its launch command says
 /// (`termio.Exec.launchesWsl`).
 pub fn launchesWsl(self: *const Surface) bool {
