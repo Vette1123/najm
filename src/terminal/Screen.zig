@@ -3928,6 +3928,37 @@ pub fn lastCommandString(
     });
 }
 
+/// What is typed at the prompt that is reading a line now, up to the cursor.
+/// Null when no prompt is, or when the cursor is not at the end of the line:
+/// typed text or a shell's own grey suggestion follows it. Needs OSC 133;B.
+pub fn promptInputString(self: *Screen, alloc: Allocator) Allocator.Error!?[:0]const u8 {
+    if (!self.semanticPromptInputPending()) return null;
+    if (self.cursor.semantic_content != .input or self.cursor.pending_wrap) return null;
+
+    const cursor = self.cursor.page_pin.*;
+    for (cursor.cells(.all)[cursor.x..]) |*cell| {
+        // A right-hand prompt is not input, and an erased letter is a space.
+        if (cell.semantic_content != .input or !cell.hasText()) continue;
+        if (cell.codepoint() != ' ') return null;
+    }
+
+    var start = cursor;
+    // Far more than any command worth matching.
+    for (0..4096) |_| {
+        const previous = start.leftWrap(1) orelse break;
+        const rac = previous.rowAndCell();
+        // Onto the row above only when this row continues it.
+        if (start.x == 0 and !rac.row.wrap) break;
+        if (rac.cell.semantic_content != .input) break;
+        start = previous;
+    }
+    if (start.eql(cursor)) return try alloc.dupeSentinel(u8, "", 0);
+    return try self.selectionString(alloc, .{
+        .sel = .init(start, cursor.leftWrap(1).?, false),
+        .trim = false,
+    });
+}
+
 pub const LineIterator = struct {
     screen: *const Screen,
     current: ?Pin = null,
