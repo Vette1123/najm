@@ -1912,18 +1912,6 @@ test "a cold toast activation start forwards the click, not its argv" {
     }
 }
 
-/// Whether another Najm serves the pipe this launch would forward to. Only a hint: the
-/// answer can change before `tryForwardStartupToExistingInstance` asks for real.
-pub fn primaryIsListening(self: *const App) bool {
-    if (self.config.@"single-instance" != .true) return false;
-    const pipe_name = resolveIpcPipeName(self, self.core_app.alloc) catch return true;
-    defer self.core_app.alloc.free(pipe_name);
-    // One millisecond: 0 would mean the pipe's own default wait. A busy pipe is a
-    // listening one; only a missing pipe is not.
-    if (sys.WaitNamedPipeW(pipe_name.ptr, 1) != 0) return true;
-    return windows.GetLastError() != .FILE_NOT_FOUND;
-}
-
 pub fn tryForwardStartupToExistingInstance(self: *App) !bool {
     if (self.config.@"single-instance" != .true) return false;
 
