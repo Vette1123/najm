@@ -7,10 +7,13 @@
 //! it, so what is drawn and what a click hits cannot disagree.
 //!
 //! The alternate screen is the exception: a full-screen program places every
-//! cell itself, so its columns never move. Claude Code on Windows goes further
+//! cell itself, so a line keeps its place. Claude Code on Windows goes further
 //! and writes its right-to-left text already reversed for terminals without
 //! bidi, so moving those cells would turn its text backwards. Letters there
-//! are only marked right-to-left, so the shaper still joins them.
+//! are only marked right-to-left, so the shaper still joins them. Most other
+//! programs (vim, less, nano) write the letters as typed, and those are turned
+//! round inside the columns they fill. Nothing says which a program does, so
+//! `Evidence` reads it from the words on the screen.
 //!
 //! The bidirectional algorithm is Windows' own, Uniscribe's `ScriptItemize`.
 //! usp10.dll loads on the first row that has right-to-left text, so a session
@@ -62,6 +65,93 @@ pub fn direction(head: []const Cell) Direction {
     return .ltr;
 }
 
+/// How the cells of a screen's rows are laid out.
+pub const Order = enum {
+    /// The primary screen: whole lines in reading order.
+    reading,
+    /// A full-screen program that already reversed its right-to-left text.
+    placed,
+    /// A full-screen program that wrote its right-to-left text as typed.
+    typed,
+};
+
+/// Whether the words on a full-screen program's screen are written as typed
+/// or already reversed. Some letters only ever end a word (teh marbuta, alef
+/// maksura, the Hebrew final forms), and most Arabic nouns start with alef
+/// lam, so a few words settle it. The renderer and the mouse both add every
+/// row of the viewport, so they agree.
+///
+/// Turning round text that was already reversed breaks a program that got it
+/// right, so a screen without clear evidence stays `placed`. Words without any
+/// of these letters, as in much of Persian and Urdu, are such a screen.
+pub const Evidence = struct {
+    score: i32 = 0,
+
+    const threshold = 3;
+
+    pub fn addRow(self: *Evidence, cells: []const Cell) void {
+        var start: usize = 0;
+        while (start < cells.len) {
+            if (!inWord(cells[start].codepoint())) {
+                start += 1;
+                continue;
+            }
+            var end = start + 1;
+            while (end < cells.len and inWord(cells[end].codepoint())) end += 1;
+            self.addWord(cells[start..end]);
+            start = end;
+        }
+    }
+
+    /// A right-to-left letter, not the block's own punctuation and digits.
+    fn inWord(cp: u21) bool {
+        return switch (cp) {
+            0x05BE, 0x060C, 0x061B, 0x061F, 0x0660...0x066D, 0x06D4, 0x06F0...0x06F9 => false,
+            else => isRtl(cp),
+        };
+    }
+
+    fn addWord(self: *Evidence, word: []const Cell) void {
+        if (word.len < 2) return;
+        const first = word[0].codepoint();
+        const last = word[word.len - 1].codepoint();
+        if (endsWord(last)) self.score += threshold;
+        if (endsWord(first)) self.score -= threshold;
+        // Short words such as "la" and "ila" read as alef lam backwards.
+        if (word.len < 4) return;
+        if (first == 0x0627 and word[1].codepoint() == 0x0644) self.score += 1;
+        if (last == 0x0627 and word[word.len - 2].codepoint() == 0x0644) self.score -= 1;
+    }
+
+    fn endsWord(cp: u21) bool {
+        return switch (cp) {
+            0x0629, 0x0649, 0x05DA, 0x05DD, 0x05DF, 0x05E3, 0x05E5 => true,
+            else => false,
+        };
+    }
+
+    pub fn order(self: Evidence) Order {
+        return if (self.score >= threshold) .typed else .placed;
+    }
+};
+
+/// Whether `cells[i]` divides a full-screen program's columns: a rule, or a
+/// gap of two blanks or more. Text never moves across one.
+fn dividesColumns(cells: []const Cell, i: usize) bool {
+    const blank = struct {
+        fn at(row: []const Cell, x: usize) bool {
+            const cp = row[x].codepoint();
+            return cp == 0 or cp == ' ';
+        }
+    }.at;
+    return switch (cells[i].codepoint()) {
+        '|', 0x2500...0x259F => true,
+        0, ' ' => (i > 0 and blank(cells, i - 1)) or
+            (i + 1 < cells.len and blank(cells, i + 1)),
+        else => false,
+    };
+}
+
 /// The columns of one row. All three lists are `cells.len` long after an
 /// `update` that returned true.
 pub const Layout = struct {
@@ -102,10 +192,14 @@ pub const Layout = struct {
         alloc: Allocator,
         cells: []const Cell,
         head: []const Cell,
-        alternate_screen: bool,
+        order: Order,
     ) Allocator.Error!bool {
-        if (alternate_screen) return self.keepPlaced(alloc, cells);
-        return self.update(alloc, cells, direction(head));
+        return switch (order) {
+            .reading => self.update(alloc, cells, direction(head)),
+            .placed => self.keepPlaced(alloc, cells),
+            .typed => try self.itemizeRow(alloc, cells, .ltr, true) or
+                try self.keepPlaced(alloc, cells),
+        };
     }
 
     /// Every cell stays in its column, and each right-to-left letter is marked
@@ -139,6 +233,18 @@ pub const Layout = struct {
         alloc: Allocator,
         cells: []const Cell,
         paragraph: Direction,
+    ) Allocator.Error!bool {
+        return self.itemizeRow(alloc, cells, paragraph, false);
+    }
+
+    /// `keep_columns` turns text round only between the columns a full-screen
+    /// program drew (`dividesColumns`).
+    fn itemizeRow(
+        self: *Layout,
+        alloc: Allocator,
+        cells: []const Cell,
+        paragraph: Direction,
+        keep_columns: bool,
     ) Allocator.Error!bool {
         if (!hasRtl(cells)) return false;
         const itemize = scriptItemize() orelse return false;
@@ -209,6 +315,9 @@ pub const Layout = struct {
                 self.levels.items[unit] = level;
             }
         }
+        if (keep_columns) for (self.units.items, self.levels.items) |unit, *level| {
+            if (dividesColumns(cells, unit.cell)) level.* = 0;
+        };
 
         try self.order.resize(alloc, self.units.items.len);
         reorder(self.levels.items, self.order.items);
@@ -442,7 +551,7 @@ test "bidi keeps a full-screen program's columns and marks only its letters" {
     defer testing.allocator.free(cells);
     var layout: Layout = .{};
     defer layout.deinit(testing.allocator);
-    try testing.expect(try layout.layOut(testing.allocator, cells, cells, true));
+    try testing.expect(try layout.layOut(testing.allocator, cells, cells, .placed));
     for (layout.visual_to_logical.items, layout.logical_to_visual.items, 0..) |logical, visual, x| {
         try testing.expectEqual(x, logical);
         try testing.expectEqual(x, visual);
@@ -458,8 +567,48 @@ test "bidi lays out a primary-screen row in reading order" {
     defer testing.allocator.free(cells);
     var layout: Layout = .{};
     defer layout.deinit(testing.allocator);
-    try testing.expect(try layout.layOut(testing.allocator, cells, cells, false));
+    try testing.expect(try layout.layOut(testing.allocator, cells, cells, .reading));
     try expectShown(&layout, cells, "  \u{0644}\u{0633}");
+}
+
+fn expectOrder(expected: Order, rows: []const []const u8) !void {
+    var evidence: Evidence = .{};
+    for (rows) |text| {
+        const cells = try testRow(40, text);
+        defer testing.allocator.free(cells);
+        evidence.addRow(cells);
+    }
+    try testing.expectEqual(expected, evidence.order());
+}
+
+test "bidi tells text written as typed from text already reversed" {
+    // "al-lugha al-arabiyya", as vim writes it and as Claude Code does.
+    try expectOrder(.typed, &.{"\u{0627}\u{0644}\u{0644}\u{063A}\u{0629} \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629}"});
+    try expectOrder(.placed, &.{"\u{0629}\u{064A}\u{0628}\u{0631}\u{0639}\u{0644}\u{0627} \u{0629}\u{063A}\u{0644}\u{0644}\u{0627}"});
+    // Hebrew "shalom" ends in a final mem.
+    try expectOrder(.typed, &.{"\u{05E9}\u{05DC}\u{05D5}\u{05DD}"});
+    try expectOrder(.placed, &.{"\u{05DD}\u{05D5}\u{05DC}\u{05E9}"});
+}
+
+test "bidi leaves a full-screen program alone without clear evidence" {
+    try expectOrder(.placed, &.{"hello"});
+    // "marhaba" has no letter that settles it.
+    try expectOrder(.placed, &.{"\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}"});
+    // "mathalan" already reversed starts with alef lam: one such word is not enough.
+    try expectOrder(.placed, &.{"\u{0627}\u{0644}\u{062B}\u{0645}"});
+}
+
+test "bidi turns typed text round inside a full-screen program's columns" {
+    // Two panes, a rule between them, and a wide gap in the second.
+    const cells = try testRow(16, "1 \u{0633}\u{0644} \u{0645}\u{2502}\u{0628}\u{062A}  \u{062C}\u{062F}");
+    defer testing.allocator.free(cells);
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try testing.expect(try layout.layOut(testing.allocator, cells, cells, .typed));
+    try expectShown(&layout, cells, "1 \u{0645} \u{0644}\u{0633}\u{2502}\u{062A}\u{0628}  \u{062F}\u{062C}");
+    for (layout.visual_to_logical.items, 0..) |logical, visual| {
+        try testing.expectEqual(visual, layout.logical_to_visual.items[logical]);
+    }
 }
 
 test "bidi leaves a full-screen row with no right-to-left text alone" {
@@ -467,7 +616,7 @@ test "bidi leaves a full-screen row with no right-to-left text alone" {
     defer testing.allocator.free(cells);
     var layout: Layout = .{};
     defer layout.deinit(testing.allocator);
-    try testing.expect(!try layout.layOut(testing.allocator, cells, cells, true));
+    try testing.expect(!try layout.layOut(testing.allocator, cells, cells, .placed));
 }
 
 test "bidi reorder follows rule L2 across nested levels" {

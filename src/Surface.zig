@@ -8230,13 +8230,23 @@ fn cellAtViewport(self: *Surface, point: terminal.point.Coordinate) terminal.poi
     var head = pin;
     while (head.rowAndCell().row.wrap_continuation) head = head.up(1) orelse break;
 
+    // The renderer's `bidiOrder` reads the same rows.
+    const order: rendererpkg.bidi.Order = if (t.screens.active_key == .alternate) order: {
+        var evidence: rendererpkg.bidi.Evidence = .{};
+        for (0..t.rows) |y| {
+            const row = t.screens.active.pages.pin(.{ .viewport = .{ .y = @intCast(y) } }) orelse break;
+            evidence.addRow(row.cells(.all));
+        }
+        break :order evidence.order();
+    } else .reading;
+
     var layout: rendererpkg.bidi.Layout = .{};
     defer layout.deinit(self.alloc);
     const laid_out = layout.layOut(
         self.alloc,
         cells,
         head.cells(.all),
-        t.screens.active_key == .alternate,
+        order,
     ) catch return point;
     if (!laid_out or point.x >= layout.visual_to_logical.items.len) return point;
     return .{ .x = layout.visual_to_logical.items[point.x], .y = point.y };

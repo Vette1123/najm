@@ -788,6 +788,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// in that order. See `bidiRow`.
         bidi: renderer.bidi.Layout = .{},
         bidi_cells: std.MultiArrayList(terminal.RenderState.Cell) = .empty,
+        /// How the last frame's rows were laid out. See `bidiOrder`.
+        bidi_order: renderer.bidi.Order = .reading,
 
         /// The images that we may render.
         images: ImageState = .empty,
@@ -3275,7 +3277,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.uniforms.grid_size = .{ new_size.columns, new_size.rows };
             }
 
-            const rebuild = state.dirty == .full or grid_size_diff;
+            // A screen found to be written the other way is laid out again,
+            // its unchanged rows included.
+            const bidi_order = self.bidiOrder();
+            const bidi_order_changed = bidi_order != self.bidi_order;
+            self.bidi_order = bidi_order;
+
+            const rebuild = state.dirty == .full or grid_size_diff or bidi_order_changed;
             var bg_cells_dirty = self.bg_cells_dirty;
             var fg_cells_dirty_from = self.fg_cells_dirty_from;
             if (rebuild) {
@@ -3567,6 +3575,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 start;
         }
 
+        /// How this frame's rows are laid out. A full-screen program's words
+        /// say whether it reversed them itself, so every row counts, not only
+        /// the ones that changed. `cellAtViewport` in Surface.zig does the same.
+        fn bidiOrder(self: *Self) renderer.bidi.Order {
+            const state = &self.terminal_state;
+            if (!self.config.bidi or state.screen != .alternate) return .reading;
+            var evidence: renderer.bidi.Evidence = .{};
+            for (state.row_data.items(.cells)) |row| evidence.addRow(row.items(.raw));
+            return evidence.order();
+        }
+
         /// Lay out row `y` into `self.bidi`. False means it stays in the order
         /// it is stored in: it has no right-to-left text, or `bidi` is off.
         ///
@@ -3585,7 +3604,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.alloc,
                 raw,
                 row_cells[head].items(.raw),
-                state.screen == .alternate,
+                self.bidi_order,
             ) catch |err| {
                 log.warn("error laying out row y={} err={}", .{ y, err });
                 return false;
@@ -4509,6 +4528,7 @@ pub const test_gl_teardown = struct {
         _ = try r.search_matches.?.arena.allocator().alloc(u8, 64);
         r.bidi = .{};
         r.bidi_cells = .empty;
+        r.bidi_order = .reading;
         r.cells = .{};
         try r.cells.resize(alloc, .{ .columns = 8, .rows = 3 });
         r.font_shaper = try font.Shaper.init(alloc, .{});

@@ -4288,6 +4288,11 @@ Text:    the copyright notices are the fonts' own (name ID 0); the license is
 Noto Color Emoji: Copyright 2022 Google Inc.
 Noto Emoji: Copyright 2013 Google LLC
 
+Najm Arabic, the built-in Arabic and Hebrew font, is a modified subset of
+Cascadia Code 2407.24 (https://github.com/microsoft/cascadia-code) under the
+same license. Copyright (c) 2019 - Present, Microsoft Corporation,
+with Reserved Font Name Cascadia Code.
+
 -------------------------------------------------------------------------------
 OFL.txt
 -------------------------------------------------------------------------------

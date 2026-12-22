@@ -494,6 +494,24 @@ fn collection(
         },
     );
 
+    // Najm: Arabic and Hebrew. Without it Windows picks Segoe UI, whose
+    // proportional letters sit unevenly in the cells. A configured family or
+    // `font-codepoint-map` that has the letters still comes first.
+    _ = try c.add(
+        self.alloc,
+        try .init(
+            self.font_lib,
+            font.embedded.najm_arabic,
+            load_options.faceOptions(),
+        ),
+        .{
+            .style = .regular,
+            .fallback = true,
+            // Joined letters meet at the cell's edge.
+            .size_adjustment = .cell_width,
+        },
+    );
+
     // On macOS, always search for and add the Apple Emoji font
     // as our preferred emoji font for fallback. We do this in case
     // people add other emoji fonts to their system, we always want to
@@ -1034,6 +1052,34 @@ test "SharedGridSet builds a grid that names no font without a font scan" {
         defer set.deref(key);
         try testing.expect(set.font_discover.?.state == null);
     } else return error.SkipZigTest;
+}
+
+test "SharedGridSet draws Arabic and Hebrew with the built-in font, one cell a letter" {
+    if (font.options.backend != .freetype and font.options.backend != .freetype_windows)
+        return error.SkipZigTest;
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var set = try SharedGridSet.init(alloc);
+    defer set.deinit();
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    var keycfg = try DerivedConfig.init(alloc, &cfg);
+    defer keycfg.deinit();
+    const key, const grid = try set.ref(&keycfg, .{ .points = 12 });
+    defer set.deref(key);
+    // Nothing but the built-in faces.
+    grid.resolver.discover = null;
+
+    const primary = (try grid.resolver.collection.getFace(.{ .idx = 0 })).getMetrics();
+    // Arabic beh, Persian peh, Kurdish reh, Pashto xin, Hebrew shin.
+    for ([_]u32{ 0x0628, 0x067E, 0x0695, 0x069A, 0x05E9 }) |cp| {
+        const index = grid.resolver.getIndex(alloc, cp, .regular, null) orelse
+            return error.TestUnexpectedResult;
+        const face = try grid.resolver.collection.getFace(index);
+        // Joined letters meet where the cells do.
+        try testing.expectApproxEqAbs(primary.cell_width, face.getMetrics().cell_width, 0.5);
+    }
 }
 
 test "SharedGridSet renders the default faces at the 1 pt zoom-out floor" {

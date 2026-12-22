@@ -135,21 +135,22 @@ the cursor, selection, search and links follow what you see. A line that starts 
 Hebrew aligns right; one that starts with Latin stays left, and any Arabic inside it still reads
 correctly. Set `bidi = false` to turn this off.
 
-Limits: full-screen apps keep every column where they put it, because they place every cell
-themselves. Claude Code on Windows reverses its own Arabic for this, so it reads correctly with
-joined letters; an app that writes Arabic in typing order, such as vim, reads backwards.
-The line you are composing with an IME stays in typing order until you commit it. Lam-alef is one
-form in two cells, so a blank cell sits on its left.
+Full-screen apps such as vim place every cell themselves, so there each Arabic phrase turns round
+inside the columns it fills. Najm reads the words on the screen to tell an app that writes Arabic as
+typed from one that already reversed it, such as Claude Code on Windows.
 
-The default terminal fonts have no Arabic, so Windows draws it in Segoe UI, a proportional font
-that sits unevenly in the cell grid. Map the Arabic blocks to a monospace font that has them:
+Limits: a full-screen app that shows only Arabic words with no telling letter (no ة, ى or ال), or
+Persian or Urdu, is left as it wrote it. The line you are composing with an IME stays in typing
+order until you commit it.
+
+The built-in font draws Arabic, Persian, Urdu, Kurdish, Pashto and Hebrew one cell a letter, with
+لا filling both of its cells. A `font-family` with its own Arabic letters comes first. To pick
+another font for Arabic, add one line:
 
 ```ini
 font-codepoint-map = U+0600-U+06FF,U+0750-U+077F,U+08A0-U+08FF,U+FB50-U+FDFF,U+FE70-U+FEFF=Cascadia Code NF
 ```
 
-The copy of Cascadia Code that ships with Windows has no Arabic. Install the current release from
-[microsoft/cascadia-code](https://github.com/microsoft/cascadia-code/releases), which has.
 `najm +show-face --string="مرحبا"` shows which font each letter comes from. The
 [Arabic text guide](https://najm.mohamedgado.com/arabic-terminal-windows/) has more.
 

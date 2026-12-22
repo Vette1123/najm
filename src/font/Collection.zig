@@ -580,6 +580,9 @@ pub const SizeAdjustment = enum {
     cap_height,
     /// Match line height with the primary face.
     line_height,
+    /// Match the advance of a cell with the primary face, for a monospace
+    /// face whose letters join from one cell to the next.
+    cell_width,
 };
 
 /// Calculate a factor by which to scale the provided face to match
@@ -655,6 +658,11 @@ fn scaleFactor(
             .line_height => .{
                 primary_metrics.lineHeight() * primary_scale,
                 face_metrics.lineHeight() * face_scale,
+            },
+
+            .cell_width => .{
+                primary_metrics.cell_width * primary_scale,
+                face_metrics.cell_width * face_scale,
             },
 
             .none => unreachable,

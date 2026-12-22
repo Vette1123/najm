@@ -5049,6 +5049,8 @@ pub const Surface = struct {
         if (ownedStringEquals(self.pwd, pwd)) return;
         const alloc = self.app.core_app.alloc;
         try appendOwnedString(alloc, &self.pwd, pwd);
+        // A tab whose shell set no title is named after its folder.
+        try self.refreshWindowTitle();
     }
 
     pub fn setSecureInput(self: *Surface, value: apprt.action.SecureInput) !void {
