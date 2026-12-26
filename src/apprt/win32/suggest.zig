@@ -72,8 +72,8 @@ fn zshCommand(line: []const u8) []const u8 {
 }
 
 /// Whether a command may be offered again. A leading space keeps a command
-/// out, as in bash (`ignorespace`), and so does a word that names a secret, as
-/// in PSReadLine: the history is a plain file.
+/// out, as in bash (`ignorespace`), and so does anything that looks like a
+/// secret, as in PSReadLine: the history is a plain file.
 pub fn keeps(raw: []const u8) bool {
     const command = std.mem.trim(u8, raw, " \t\r\n");
     if (command.len < 2 or command.len > max_command_bytes) return false;
@@ -81,20 +81,112 @@ pub fn keeps(raw: []const u8) bool {
     if (!std.unicode.utf8ValidateSlice(command)) return false;
     for (command) |c| if (c < 0x20 or c == 0x7f) return false;
     for ([_][]const u8{
-        "password", "passwd", "secret", "token", "apikey", "api_key", "api-key",
-        "credential", "asplaintext", "connectionstring", "bearer", "private_key",
+        "password",      "passwd",     "passphrase", "sshpass",     "secret",
+        "token",         "apikey",     "api_key",    "api-key",     "bearer",
+        "authorization", "credential", "access_key", "asplaintext", "connectionstring",
+        "private_key",
     }) |word| {
         if (std.ascii.findIgnoreCase(command, word) != null) return false;
     }
-    // `https://user:pass@host`
-    if (std.mem.indexOf(u8, command, "://")) |scheme| {
-        const rest = command[scheme + 3 ..];
-        const authority = rest[0 .. std.mem.indexOfAny(u8, rest, "/ ?#") orelse rest.len];
-        if (std.mem.indexOfScalar(u8, authority, '@')) |at| {
-            if (std.mem.indexOfScalar(u8, authority[0..at], ':') != null) return false;
+    return !assignsSecret(command) and
+        !urlHoldsSecret(command) and
+        !loginHoldsSecret(command) and
+        !holdsKnownToken(command);
+}
+
+/// `OPENAI_KEY=...`, `$env:PGPASS = ...`, `--pass=...`: what is assigned to a
+/// name that ends like a secret's.
+fn assignsSecret(command: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, command, from, '=')) |at| {
+        from = at + 1;
+        const name = std.mem.trimEnd(u8, command[0..at], " ");
+        for ([_][]const u8{ "key", "pass", "pwd", "_pat", "_auth" }) |ending| {
+            if (std.ascii.endsWithIgnoreCase(name, ending)) return true;
         }
     }
-    return true;
+    return false;
+}
+
+/// `https://user:pass@host`, and on the web a name alone as well: that is
+/// where GitHub's and GitLab's access tokens go.
+fn urlHoldsSecret(command: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, command, from, "://")) |at| {
+        from = at + 3;
+        const rest = command[from..];
+        const authority = rest[0 .. std.mem.indexOfAny(u8, rest, "/ ?#\"'") orelse rest.len];
+        const login_end = std.mem.lastIndexOfScalar(u8, authority, '@') orelse continue;
+        if (std.mem.indexOfScalar(u8, authority[0..login_end], ':') != null) return true;
+        const scheme = command[0..at];
+        if (std.ascii.endsWithIgnoreCase(scheme, "http") or std.ascii.endsWithIgnoreCase(scheme, "https")) return true;
+    }
+    return false;
+}
+
+/// `curl -u user:pass`. Numbers alone are docker's `-u 1000:1000`.
+fn loginHoldsSecret(command: []const u8) bool {
+    var words = std.mem.tokenizeScalar(u8, command, ' ');
+    while (words.next()) |word| {
+        if (!std.mem.eql(u8, word, "-u") and !std.mem.eql(u8, word, "--user")) continue;
+        const login = std.mem.trim(u8, words.peek() orelse return false, "\"'");
+        if (std.mem.indexOfScalar(u8, login, ':') == null) continue;
+        for (login) |c| if (!std.ascii.isDigit(c) and c != ':') return true;
+    }
+    return false;
+}
+
+/// A key pasted as an argument, told by how its issuer starts it. Long, and
+/// with a digit in it, so `git switch sk-login` is no key.
+fn holdsKnownToken(command: []const u8) bool {
+    for ([_][]const u8{
+        "sk-",    "sk_live_", "ghp_",  "gho_", "ghs_", "github_pat_",
+        "glpat-", "xoxb-",    "xoxp-", "AKIA", "AIza", "hf_",
+        "eyJ",
+    }) |prefix| {
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, command, from, prefix)) |at| {
+            from = at + prefix.len;
+            if (at > 0 and isTokenByte(command[at - 1])) continue;
+            var end = from;
+            var digits: usize = 0;
+            while (end < command.len and isTokenByte(command[end])) : (end += 1) {
+                if (std.ascii.isDigit(command[end])) digits += 1;
+            }
+            if (end - from >= 16 and digits > 0) return true;
+        }
+    }
+    return false;
+}
+
+fn isTokenByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
+}
+
+/// `bytes` from the first whole line past `from`.
+pub fn linesAfter(bytes: []const u8, from: usize) []const u8 {
+    const end = std.mem.indexOfScalarPos(u8, bytes, from, '\n') orelse return "";
+    return bytes[end + 1 ..];
+}
+
+/// What Najm's own file should hold in place of `bytes`: the newer half once
+/// it is past `limit`, without the lines `keeps` refuses, which a version
+/// before the rule may have written. Null when it is right as it is.
+pub fn tidied(alloc: Allocator, bytes: []const u8, limit: usize) Allocator.Error!?[]u8 {
+    const recent = if (bytes.len > limit) linesAfter(bytes, bytes.len / 2) else bytes;
+    var out: std.ArrayList(u8) = try .initCapacity(alloc, recent.len + 1);
+    errdefer out.deinit(alloc);
+    var lines = std.mem.tokenizeScalar(u8, recent, '\n');
+    while (lines.next()) |line| {
+        if (!keeps(line)) continue;
+        out.appendSliceAssumeCapacity(line);
+        out.appendAssumeCapacity('\n');
+    }
+    if (std.mem.eql(u8, out.items, bytes)) {
+        out.deinit(alloc);
+        return null;
+    }
+    return try out.toOwnedSlice(alloc);
 }
 
 pub const Match = struct {
@@ -242,6 +334,58 @@ test "suggest: secrets, a leading space and control bytes are never kept" {
     for ([_][]const u8{ "git status", "ssh me@host", "curl https://a.b/c", "echo مرحبا" }) |command| {
         try std.testing.expect(keeps(command));
     }
+}
+
+test "suggest: a secret is told by its name, its place or its shape" {
+    for ([_][]const u8{
+        "set OPENAI_KEY=abc",
+        "$env:STRIPE_KEY = 'abc'",
+        "PGPASS=abc psql",
+        "tool --pass=abc",
+        "curl https://a.b/c https://me:pw@d.e/f",
+        "git clone https://abcdef@github.com/me/repo",
+        "curl -u me:pw https://a.b",
+        "curl --user \"key:\" https://a.b",
+        "sshpass -p pw ssh me@host",
+        "tool login ghp_0123456789abcdefABCD",
+        "tool --with sk-proj-0123456789abcdef",
+    }) |command| {
+        errdefer std.debug.print("kept: {s}\n", .{command});
+        try std.testing.expect(!keeps(command));
+    }
+    for ([_][]const u8{
+        "docker run -u 1000:1000 alpine",
+        "git push -u origin main",
+        "git clone ssh://me@host/repo",
+        "git switch sk-login",
+        "git switch task-0123456789abcdefgh",
+        "make CFLAGS=-O2",
+        "npm run build -- --keyboard=ar",
+    }) |command| {
+        errdefer std.debug.print("dropped: {s}\n", .{command});
+        try std.testing.expect(keeps(command));
+    }
+}
+
+test "suggest: Najm's own file loses its older half and the secrets in it" {
+    const alloc = std.testing.allocator;
+    try std.testing.expectEqual(@as(?[]u8, null), try tidied(alloc, "git log\ngit diff\n", 100));
+    try std.testing.expectEqual(@as(?[]u8, null), try tidied(alloc, "", 100));
+    const Case = struct { bytes: []const u8, limit: usize, want: []const u8 };
+    for ([_]Case{
+        .{ .bytes = "git log\nset OPENAI_KEY=abc\ngit diff\n", .limit = 100, .want = "git log\ngit diff\n" },
+        .{ .bytes = "one\ntwo\nthree\nfour\nfive\n", .limit = 10, .want = "four\nfive\n" },
+    }) |case| {
+        const got = (try tidied(alloc, case.bytes, case.limit)) orelse return error.TestExpectedChange;
+        defer alloc.free(got);
+        try std.testing.expectEqualStrings(case.want, got);
+    }
+}
+
+test "suggest: a file read from its middle starts at a whole line" {
+    try std.testing.expectEqualStrings("three\n", linesAfter("one\ntwo\nthree\n", 5));
+    // The end of a line whose start was not read may hide what it was.
+    try std.testing.expectEqualStrings("", linesAfter("half of a line", 0));
 }
 
 test "suggest: shell history files are read in each shell's form" {

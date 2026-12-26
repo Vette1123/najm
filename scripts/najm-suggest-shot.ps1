@@ -20,6 +20,7 @@ public static class SuggestWin {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int height, bool repaint);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
 }
 '@
@@ -100,6 +101,16 @@ auto-update = off
     Send-Keys '{UP 3}'
     Send-Keys '{ESC}'
     Assert-That (-not (Test-List)) "${name}: Esc closes the list"
+    # Esc holds for that line only, and the list does not stay behind when the
+    # window goes.
+    Send-Keys '{BACKSPACE 5}'
+    Send-Keys 'zebra'
+    Assert-That (Test-List) "${name}: the list is back on a fresh line after Esc"
+    $rect = New-Object SuggestWin+RECT
+    [void][SuggestWin]::GetWindowRect($window, [ref]$rect)
+    [void][SuggestWin]::MoveWindow($window, $rect.L + 24, $rect.T + 16, $rect.R - $rect.L, $rect.B - $rect.T, $true)
+    Start-Sleep -Milliseconds 500
+    Assert-That (-not (Test-List)) "${name}: the list closes when the window moves"
     Send-Keys '{BACKSPACE 5}'
     Send-Keys '{ENTER}'
 
@@ -114,6 +125,14 @@ auto-update = off
     Start-Sleep -Seconds 1
     Assert-That (Test-Path (Join-Path $marks $shell.File)) "${name}: Enter runs the chosen command"
     Assert-That (-not (Test-List)) "${name}: the list closes when a command runs"
+
+    # The three keys arrive together, before the list has caught up with the
+    # second: Enter runs the line, not the row chosen before it changed.
+    Remove-Item (Join-Path $marks $shell.File) -ErrorAction SilentlyContinue
+    Send-Keys $shell.Pick
+    Send-Keys '{DOWN} zz{ENTER}'
+    Start-Sleep -Seconds 1
+    Assert-That (-not (Test-Path (Join-Path $marks $shell.File))) "${name}: a row typed past does not run"
 
     Send-Keys $shell.Typed
     Send-Keys '{ENTER}'
