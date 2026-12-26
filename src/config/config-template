@@ -1,7 +1,7 @@
-# This is the configuration file for noctty.
+# This is the configuration file for Najm.
 #
 # This template file has been automatically created at the following
-# path since noctty couldn't find any existing config files on your system:
+# path since Najm couldn't find any existing config files on your system:
 #
 #   {[path]s}
 #
@@ -18,7 +18,7 @@
 # Additionally, each config option is also explained in detail
 # in the generated config docs and CLI help shipped with this repository.
 #
-# noctty can reload the configuration while running by using the menu
+# Najm can reload the configuration while running by using the menu
 # options or the bound key (default: Control + Shift + comma). Not all config
 # options can be reloaded while running; some only apply to new windows and
 # others may require a full restart to take effect.

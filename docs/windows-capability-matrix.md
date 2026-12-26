@@ -364,14 +364,12 @@ supported on Windows", so nobody there toggles it and waits for a change.
 ### Settings accepted without effect
 
 noctty keeps the full upstream configuration surface so that a shared config
-file loads, and only `background-blur` (below) logs a warning when it is set.
+file loads.
 Searching `src/` (outside `Config.zig`, the doc generators and the tests'
-deny-lists) on `e6dae0919` finds no code that acts on these keys beyond that
-warning and the Settings controls marked "not supported on Windows", so
+deny-lists) on `e6dae0919` finds no code that acts on these keys beyond
+the Settings controls marked "not supported on Windows", so
 setting them changes nothing on Windows:
 
-- `background-blur`: no window here can show a blur behind it (see
-  [Background blur](#background-blur)).
 - `focus-follows-mouse`: the Win32 runtime has no code for it.
 - `bell-features = border`: accepted and ignored; the other bell features
   are applied (see [Notifications and progress](#notifications-and-progress)).

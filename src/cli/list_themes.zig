@@ -853,7 +853,7 @@ const Preview = struct {
                     "",
                     "For more details on configuration and themes, visit the Najm repository:",
                     "",
-                    "https://github.com/amanthanvi/noctty/blob/main/src/config/config-template",
+                    "https://github.com/Vette1123/najm/blob/main/src/config/config-template",
                 };
 
                 for (save_instructions, 0..) |instruction, captured_i| {
