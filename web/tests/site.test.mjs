@@ -205,6 +205,15 @@ test("the social card stays under 150 KB", () => {
   assert.ok(size < 150_000, `najm-social.png is ${size} bytes`);
 });
 
+test("code reads left to right in Arabic text, clear of its copy button", () => {
+  const css = read("styles.css").replaceAll("\r\n", "\n");
+  const rule = (selector) => css.slice(css.indexOf(`\n${selector} {`)).split("}")[0];
+  // Without its own direction a path in an RTL paragraph loses its leading "%" to the far end.
+  assert.match(rule(":not(pre) > code,\nkbd"), /direction: ltr/);
+  // The button sits at the block's inline end, and the pre keeps its padding on the right.
+  assert.match(rule(".code"), /direction: ltr/);
+});
+
 // The body face moved off Geist (on every overused-font list) to IBM Plex Sans.
 test("every page preloads a font the build ships, and every @font-face file exists", () => {
   for (const { page, html } of built) {

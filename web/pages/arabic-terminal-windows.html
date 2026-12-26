@@ -3,6 +3,12 @@
       <h1>Arabic text in a Windows terminal</h1>
       <p class="lede">Terminals are built on a grid of equal cells, which suits Latin text and fights Arabic. Najm shows Arabic and Hebrew right to left on that grid, in a monospace font that is built in.</p>
 
+      <h2>Why Arabic is reversed in cmd and PowerShell</h2>
+      <p>The shell is not at fault. cmd and PowerShell write the letters in the right order, and the window that draws them puts each one in the next cell to the right. The word then reads backwards, often with its letters apart. Windows Terminal has had a <a href="https://github.com/microsoft/terminal/issues/538">request for right-to-left text</a> open since 2019.</p>
+      <p>To see the difference, run this in your terminal and again in Najm:</p>
+      <div class="code"><pre>echo "مرحبا بالعالم"</pre></div>
+      <p>Question marks or odd symbols in place of letters are a different problem: the program is not writing UTF-8. In cmd run <code>chcp 65001</code> first. In Windows PowerShell run <code>[Console]::OutputEncoding = [Text.Encoding]::UTF8</code>.</p>
+
       <h2>What works today</h2>
       <ul>
         <li><strong>Works:</strong> Arabic and Hebrew read right to left in command output and at the prompt, with joined letters. Numbers and Latin words inside a line keep their own order. The cursor, selection, search and links follow what you see.</li>

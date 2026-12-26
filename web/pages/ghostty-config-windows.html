@@ -1,0 +1,75 @@
+  <article class="prose">
+    <div class="frame">
+      <h1>Your Ghostty config on Windows</h1>
+      <p class="lede">Najm reads Ghostty's config syntax from one text file. This page shows where the file is, a set of lines to start from, and which options do nothing on Windows.</p>
+
+      <h2>Where the config file is</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">App</th><th scope="col">Config file</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Najm</th><td><code>%LOCALAPPDATA%\najm\config.ghostty</code></td></tr>
+            <tr><th scope="row">Noctty</th><td><code>%LOCALAPPDATA%\noctty\config.ghostty</code></td></tr>
+            <tr><th scope="row">Ghostty on Linux and macOS</th><td><code>~/.config/ghostty/</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Najm writes the file on first launch. Open it with:</p>
+      <div class="code"><pre>notepad "$env:LOCALAPPDATA\najm\config.ghostty"</pre></div>
+      <p>Press <kbd>Ctrl+Shift+,</kbd> to reload after you save. The gear in the tab row opens a Settings window that writes the same file, if you prefer that to editing text.</p>
+
+      <h2>Lines to start from</h2>
+      <div class="code"><pre>font-family = JetBrains Mono
+font-size = 12
+theme = light:Catppuccin Latte,dark:Catppuccin Mocha
+command = pwsh
+window-padding-x = 8
+window-padding-y = 8
+copy-on-select = clipboard
+
+# Ctrl+V pastes text, copied files and images
+keybind = performable:ctrl+v=paste_from_clipboard</pre></div>
+      <p>Each line is <code>key = value</code>. A <code>#</code> starts a comment only at the start of a line, because <code>background = #123abc</code> is a value.</p>
+
+      <h2>Themes</h2>
+      <p>Hundreds of Ghostty themes come with Najm. Browse them, then set one by name:</p>
+      <div class="code"><pre>najm +list-themes</pre></div>
+      <p>The <code>light:</code> and <code>dark:</code> pair above follows the light or dark setting in Windows. The installer does not add <code>najm</code> to <code>PATH</code>, so run this from the install folder.</p>
+
+      <h2>A drop-down (quake) terminal</h2>
+      <p>Ghostty's quick terminal works on Windows. It has no key until you bind one, and <code>global:</code> makes the key work while another app is in front:</p>
+      <div class="code"><pre>keybind = global:ctrl+backquote=toggle_quick_terminal
+quick-terminal-position = top
+quick-terminal-size = 50%</pre></div>
+      <p>Najm has to be running for the key to answer. If Windows or another program already owns the key, pick a different one.</p>
+
+      <h2>Share one file with a Mac or Linux machine</h2>
+      <p>Most options mean the same everywhere, so one file can serve all your machines. Put what belongs to one system in a second file, and name that file in the shared one:</p>
+      <div class="code"><pre>config-file = ?mac.ghostty
+config-file = ?windows.ghostty</pre></div>
+      <p>The <code>?</code> means a missing file is skipped, so each machine reads only the file it has. A file named this way is read after the whole file that names it, so its lines win. If you leave a <code>macos-</code> option in the shared file, Najm reports it as unknown and reads the rest.</p>
+      <p>Najm also reads <code>%LOCALAPPDATA%\ghostty\config</code> when it exists, then its own file over it.</p>
+
+      <h2>Options that do nothing on Windows</h2>
+      <ul>
+        <li>Every <code>gtk-</code> option except <code>gtk-single-instance</code>, and <code>x11-instance-name</code>.</li>
+        <li><code>focus-follows-mouse</code>, <code>window-subtitle</code>, <code>window-step-resize</code> and <code>drag-handle</code>.</li>
+        <li>The <code>border</code> part of <code>bell-features</code>. The other bell features work.</li>
+      </ul>
+      <p><code>background-blur</code> does work, as Windows acrylic, on Windows 11 22H2 or later with <code>background-opacity</code> below 1.</p>
+
+      <h2>Options Najm adds</h2>
+      <ul>
+        <li><code>bidi</code> shows Arabic and Hebrew right to left. It is on, and <code>bidi = false</code> turns it off. The <a href="{{base}}/arabic-terminal-windows/">Arabic guide</a> has the details.</li>
+        <li><code>command-suggestions</code> lists matching commands from your history under the prompt in cmd, Git Bash and WSL bash. It is on, and <code>command-suggestions = false</code> turns it off.</li>
+      </ul>
+
+      <h2>When a change does not show</h2>
+      <ol>
+        <li>Run <code>najm +validate-config</code>. It names the line it could not read.</li>
+        <li>Open a new tab. Some options, such as <code>command</code>, apply to new terminals only.</li>
+        <li>Run <code>najm +show-config --default --docs</code> to read what an option does.</li>
+      </ol>
+      <p>New here? Start with <a href="{{base}}/ghostty-for-windows/">Ghostty for Windows</a>, or go straight to the <a href="{{base}}/download/">download</a>.</p>
+    </div>
+  </article>

@@ -129,6 +129,10 @@ h3 {
   line-height: 1.35;
 }
 
+p + h3 {
+  margin-block-start: 2rem;
+}
+
 p {
   margin: 0 0 1rem;
   max-width: 68ch;
@@ -148,6 +152,7 @@ kbd {
   border-radius: 4px;
   padding: 0.1em 0.35em;
   overflow-wrap: anywhere;
+  direction: ltr;
   unicode-bidi: isolate;
 }
 
@@ -414,6 +419,11 @@ td {
   vertical-align: top;
 }
 
+/* A key in a table keeps its word whole; the wrapper scrolls instead. */
+td code {
+  white-space: nowrap;
+}
+
 th {
   color: var(--muted);
   font-weight: 500;
@@ -421,6 +431,7 @@ th {
 
 .code {
   position: relative;
+  direction: ltr;
   margin-block: 1rem;
   max-width: 48rem;
 }
@@ -432,7 +443,6 @@ th {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow-x: auto;
-  direction: ltr;
   text-align: left;
   line-height: 1.55;
 }

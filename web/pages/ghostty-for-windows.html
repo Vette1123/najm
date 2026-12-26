@@ -3,6 +3,23 @@
       <h1>Ghostty for Windows: what you can install today</h1>
       <p class="lede">At the time of writing, the Ghostty project ships for macOS and Linux and has no official Windows release. If you want Ghostty's terminal core on Windows now, a community build is the way to get it. Najm is one of those builds.</p>
 
+      <h2>The Windows builds, compared</h2>
+      <p>Three maintained projects bring Ghostty's core to Windows. None of them is made by the Ghostty team, and all three are MIT licensed. This is how they stood in December 2026:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">&nbsp;</th><th scope="col">Najm</th><th scope="col">Noctty</th><th scope="col">Wintty</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Window</th><td>Win32</td><td>Win32</td><td>WinUI 3</td></tr>
+            <tr><th scope="row">Renderer</th><td>OpenGL, Direct3D 11 in beta</td><td>OpenGL, Direct3D 11 in beta</td><td>DirectX 12</td></tr>
+            <tr><th scope="row">Remote Desktop, VMs without a GPU</th><td>Yes</td><td>Yes</td><td>Not in the main build</td></tr>
+            <tr><th scope="row">Processors</th><td>x64</td><td>x64 and ARM64</td><td>x64</td></tr>
+            <tr><th scope="row">Ready-made builds</th><td>Free, from GitHub</td><td>Free, from GitHub, WinGet, Scoop and Chocolatey</td><td>For sponsors; free if you build it</td></tr>
+            <tr><th scope="row">Arabic and Hebrew, right to left</th><td>Yes</td><td>No</td><td>Not stated</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Noctty was called winghostty until August 2026. Pick it if you want WinGet or an ARM64 build. Pick Wintty if you want a WinUI 3 window. Pick Najm if you read Arabic or Hebrew, or want your command history listed under the prompt in cmd and Git Bash.</p>
+
       <h2>What Najm is</h2>
       <p>Najm is a native Win32 terminal that uses Ghostty's terminal core. Its Windows app comes from Noctty, which brought Ghostty to Windows, and Najm follows Noctty closely while shipping its own fixes on top.</p>
       <div class="code"><pre>Ghostty (terminal core, macOS and Linux)
@@ -16,6 +33,7 @@
         <li>Most options, and hundreds of bundled themes. List them with <code>najm +list-themes</code>.</li>
         <li>The Kitty graphics and keyboard protocols.</li>
         <li>Shell integration: prompt marks, and jumping to the previous or next command.</li>
+        <li>The quick terminal, a window that drops down on a global hotkey.</li>
       </ul>
 
       <h2>What Windows adds</h2>
@@ -26,7 +44,7 @@
         <li>A Direct3D 11 renderer (beta) for machines without OpenGL 4.3, such as Remote Desktop sessions and VMs without 3D acceleration.</li>
       </ul>
 
-      <h2>Install it</h2>
+      <h2>Download and install it</h2>
       <p>Najm runs on Windows 10 version 1809 or later and on Windows 11, on x64. It is not in WinGet, Scoop or Chocolatey; every build comes from the project's GitHub releases.</p>
       <ol>
         <li>Download <code>najm-&lt;version&gt;-windows-x64-setup.exe</code> from the <a href="{{repo}}/releases/latest">latest release</a>.</li>
@@ -46,13 +64,14 @@
       <ul>
         <li>Options that only make sense on macOS or Linux, such as the macOS titlebar settings or GTK settings, do nothing on Windows.</li>
         <li>The config lives in <code>%LOCALAPPDATA%\najm\config.ghostty</code>, not in <code>~/.config/ghostty</code>.</li>
-        <li>Copy and paste follow Ghostty's keys, <kbd>Ctrl+Shift+C</kbd> and <kbd>Ctrl+Shift+V</kbd>. One config line makes <kbd>Ctrl+V</kbd> paste text, files copied in Explorer and images the way Windows Terminal does, which lets tools like Claude Code attach screenshots.</li>
+        <li>Copy and paste follow Ghostty's keys, <kbd>Ctrl+Shift+C</kbd> and <kbd>Ctrl+Shift+V</kbd>. <kbd>Ctrl+V</kbd> also pastes text, files copied in Explorer and images, as in Windows Terminal, which lets <a href="{{base}}/paste-images-claude-code-windows/">Claude Code attach screenshots</a>.</li>
         <li>Arabic and Hebrew read right to left in command output and at the prompt. The <a href="{{base}}/arabic-terminal-windows/">Arabic guide</a> covers the limits and the font to use.</li>
       </ul>
 
       <h2>Move your config</h2>
       <p>Open the config file, then paste in the Ghostty lines you use:</p>
       <div class="code"><pre>notepad "$env:LOCALAPPDATA\najm\config.ghostty"</pre></div>
-      <p>Press <kbd>Ctrl+Shift+,</kbd> to reload. To see every option, run <code>najm +show-config --default --docs</code>. The installer does not add <code>najm</code> to <code>PATH</code>, so run this from the install folder or add that folder to <code>PATH</code>.</p>
+      <p>Press <kbd>Ctrl+Shift+,</kbd> to reload. To see every option, run <code>najm +show-config --default --docs</code>. The installer does not add <code>najm</code> to <code>PATH</code>, so run this from the install folder or add that folder to <code>PATH</code>. The <a href="{{base}}/ghostty-config-windows/">config guide</a> has lines to start from, themes, and the options that do nothing on Windows.</p>
+      <p>Coming from Windows Terminal instead? See <a href="{{base}}/windows-terminal-alternative/">how the two compare</a> and what each setting is called here.</p>
     </div>
   </article>
