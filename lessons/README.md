@@ -4,6 +4,7 @@ One file per finished unit of work. Read the ones touching an area before starti
 
 | Date | Lesson | The one thing |
 |---|---|---|
+| 2026-12-27 | [Menus, secrets and site depth](2026-12-27-menus-secrets-and-site-depth.md) | A secrets filter is tested with real commands, and cleans what an older version saved |
 | 2026-12-26 | [Text changes skip the Zig suite](2026-12-26-text-changes-skip-the-suite.md) | A docs-only branch cost 30 minutes as a PR and 40 more on `main`; a cache was not the cure, measure it first |
 | 2026-12-22 | [Najm's own suggestion list](2026-12-22-own-suggestion-list.md) | What lies on the terminal takes the terminal's colours; read the screenshot before the code |
 | 2026-12-22 | [Arabic font, tab names, startup](2026-12-22-arabic-font-tab-names-and-startup.md) | A probe finds the cost, only the real build shows the gain: two startup changes were timed and taken out |
