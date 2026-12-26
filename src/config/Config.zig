@@ -5412,7 +5412,7 @@ test "default config files: an edit to the edit-target takes effect on reload" {
             defer alloc.free(content);
             if (file.content.len == 0 and std.mem.eql(u8, case.target, file.path)) {
                 try testing.expect(content.len > 0);
-                try testing.expect(std.mem.indexOf(u8, content, "# This is the configuration file for noctty.") != null);
+                try testing.expect(std.mem.indexOf(u8, content, "# This is the configuration file for Najm.") != null);
             } else {
                 try testing.expectEqualStrings(file.content, content);
             }

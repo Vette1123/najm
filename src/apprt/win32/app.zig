@@ -16173,7 +16173,7 @@ test "win32 a test-built App writes no config template, wherever the environment
     try config.loadDefaultFiles(alloc);
     const template = try env.tmp.dir.readFileAlloc(std.testing.io, TestConfigHomeEnv.config_path, alloc, .limited(1 << 16));
     defer alloc.free(template);
-    try std.testing.expect(std.mem.indexOf(u8, template, "# This is the configuration file for noctty.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, template, "# This is the configuration file for Najm.") != null);
 }
 
 test "win32 named layout encoding uses the persistence read limit" {
