@@ -90,7 +90,7 @@ export const pages = [
     title: "Najm: a fast GPU terminal for Windows, built on Ghostty",
     description:
       "Free native terminal for Windows 10 and 11, built on Ghostty's core. Tabs, splits, session restore and image paste, with PowerShell, WSL and Git Bash.",
-    updated: "2026-10-31",
+    updated: "2026-12-27",
     image: "assets/shot-splits-dark.png",
     software: true,
     faq: faqEn,
@@ -102,9 +102,13 @@ export const pages = [
     nav: "Ghostty for Windows",
     title: "Ghostty for Windows: native builds you can install today",
     description:
-      "Ghostty has no official Windows release yet. Najm is a signed native Win32 terminal built on Ghostty's core, using the same config syntax and themes.",
-    updated: "2026-12-06",
+      "Ghostty has no official Windows release yet. Compare the Windows builds you can download and install today: Najm, Noctty and Wintty.",
+    updated: "2026-12-27",
     faq: [
+      [
+        "Is winghostty the same as Noctty?",
+        "Yes. winghostty was renamed Noctty in August 2026. Najm is built on Noctty and adds its own fixes and features, such as right-to-left Arabic and Hebrew.",
+      ],
       [
         "Does Ghostty run on Windows?",
         "The Ghostty project does not ship an official Windows app at the time of writing. Community projects build its core for Windows; Najm is one of them, packaged as an installer with built-in updates.",
@@ -143,7 +147,7 @@ export const pages = [
     title: "A Windows Terminal alternative built on Ghostty | Najm",
     description:
       "Thinking of leaving Windows Terminal? Najm installs beside it and adds Ghostty's core and config. See what differs and how each setting translates.",
-    updated: "2026-10-31",
+    updated: "2026-12-27",
     faq: [
       [
         "Can I run Najm and Windows Terminal together?",
@@ -152,6 +156,34 @@ export const pages = [
       [
         "Can Najm import my Windows Terminal settings?",
         "No, there is no importer. The two use different config models, so copy the lines you need using the table on this page.",
+      ],
+      [
+        "Does Najm have quake mode?",
+        "Yes, it is called the quick terminal. Bind toggle_quick_terminal to a key with the global: prefix, and it drops down over whatever app is in front while Najm is running.",
+      ],
+    ],
+  },
+  {
+    slug: "ghostty-config-windows/",
+    source: "ghostty-config-windows",
+    lang: "en",
+    nav: "Ghostty config on Windows",
+    title: "Ghostty config on Windows: file, themes, keybinds | Najm",
+    description:
+      "Where the Ghostty config file lives on Windows, lines to start from, light and dark themes, a quake terminal, and the options that do nothing here.",
+    updated: "2026-12-27",
+    faq: [
+      [
+        "Where is the Ghostty config file on Windows?",
+        "Ghostty has no Windows release of its own. Najm keeps its config at %LOCALAPPDATA%\\najm\\config.ghostty, and Noctty at %LOCALAPPDATA%\\noctty\\config.ghostty. Both use Ghostty's syntax.",
+      ],
+      [
+        "Can I use the same Ghostty config on Mac and Windows?",
+        "Yes. Keep the shared lines in one file, and put lines for one system in a second file that the first names with config-file = ?name. The question mark skips the file on machines that do not have it.",
+      ],
+      [
+        "How do I change the theme in Najm?",
+        "Add theme = and a name to the config file, then press Ctrl+Shift+, to reload. The command najm +list-themes shows every bundled theme, and the Settings window has the same list in a dropdown.",
       ],
     ],
   },
@@ -163,8 +195,12 @@ export const pages = [
     title: "Arabic in a Windows terminal: right to left, fonts | Najm",
     description:
       "Najm shows Arabic and Hebrew right to left on Windows, letters joined, in a built-in monospace font. See how it works and where the limits are.",
-    updated: "2026-12-22",
+    updated: "2026-12-27",
     faq: [
+      [
+        "Does Windows Terminal support right-to-left Arabic?",
+        "Not at the time of writing. It draws Arabic from left to right, and the request for right-to-left text is still open on its GitHub. Najm runs the same shells and shows Arabic from the right.",
+      ],
       [
         "Does Najm display Arabic right to left?",
         "Yes, in command output and at the prompt, with joined letters. In full-screen apps such as vim, each Arabic phrase turns round inside the columns the app gave it.",
@@ -186,9 +222,13 @@ export const pages = [
     nav: "Paste images in Claude Code",
     title: "Paste screenshots into Claude Code on Windows | Najm",
     description:
-      "One config line makes Ctrl+V in Najm paste text, copied files and images, so Claude Code and opencode can attach screenshots on Windows.",
+      "Press Ctrl+V to attach a screenshot in Claude Code or opencode on Windows. What to do when only a file name is pasted, or nothing at all.",
     updated: "2026-12-27",
     faq: [
+      [
+        "Which key pastes an image into Claude Code on Windows?",
+        "In Najm, Ctrl+V. Claude Code also has its own key, Alt+V, on Windows and in WSL.",
+      ],
       [
         "Why can't I paste an image into a terminal app on Windows?",
         "A terminal only sends text. An image-aware app has to be told a paste happened so it can read the clipboard itself. Najm sends an empty bracketed paste for that, the way Windows Terminal does.",
@@ -218,8 +258,8 @@ export const pages = [
     nav: "الرئيسية",
     title: "نجم: طرفية سريعة لويندوز مبنية على Ghostty",
     description:
-      "نجم طرفية مجانية لويندوز 10 و11 مبنية على نواة Ghostty، مع التبويبات وتقسيم النوافذ واستعادة الجلسة ولصق الصور في أدوات الذكاء الاصطناعي.",
-    updated: "2026-10-31",
+      "نجم طرفية مجانية لويندوز 10 و11 تعرض العربية من اليمين إلى اليسار بحروف موصولة، مبنية على نواة Ghostty، مع التبويبات وتقسيم النوافذ واستعادة الجلسة.",
+    updated: "2026-12-27",
     image: "assets/shot-splits-dark.png",
     software: true,
     faq: faqAr,
@@ -236,6 +276,7 @@ export const ui = {
     menu: [
       ["ghostty-for-windows/", "Ghostty for Windows"],
       ["windows-terminal-alternative/", "Compare"],
+      ["ghostty-config-windows/", "Config"],
       ["arabic-terminal-windows/", "Arabic"],
       ["ar/", "العربية"],
     ],
@@ -262,7 +303,7 @@ export const ui = {
     github: "GitHub",
     menu: [
       ["arabic-terminal-windows/", "دليل العربية"],
-      ["download/", "التثبيت"],
+      ["ar/#install", "التثبيت"],
       ["", "English"],
     ],
     faqTitle: "أسئلة شائعة",

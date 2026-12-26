@@ -1,14 +1,16 @@
   <article class="prose">
     <div class="frame">
       <h1>Paste screenshots into Claude Code on Windows</h1>
-      <p class="lede">AI coding tools running in a terminal read screenshots straight from your clipboard, but only if the terminal tells them a paste happened. In Najm, one line makes <kbd>Ctrl+V</kbd> do that.</p>
+      <p class="lede">Take a screenshot, press <kbd>Ctrl+V</kbd> in Najm, and Claude Code or opencode attaches it. A new install of Najm works this way from the first launch.</p>
 
-      <h2>Add one line to your config</h2>
-      <p>Open <code>%LOCALAPPDATA%\najm\config.ghostty</code>, add this line, and press <kbd>Ctrl+Shift+,</kbd> to reload:</p>
-      <div class="code"><pre>keybind = performable:ctrl+v=paste_from_clipboard</pre></div>
-      <p><code>performable</code> means <kbd>Ctrl+V</kbd> reaches your shell as usual whenever there is nothing to paste.</p>
+      <h2>Try it</h2>
+      <ol>
+        <li>Press <kbd>Win+Shift+S</kbd> and capture part of the screen.</li>
+        <li>Start your tool in a Najm tab.</li>
+        <li>Press <kbd>Ctrl+V</kbd>. Claude Code shows an <code>[Image #1]</code> chip at the cursor.</li>
+      </ol>
 
-      <h2>What Ctrl+V does then</h2>
+      <h2>What Ctrl+V sends</h2>
       <div class="table-wrap">
         <table>
           <thead><tr><th scope="col">On the clipboard</th><th scope="col">What the app receives</th></tr></thead>
@@ -19,13 +21,38 @@
           </tbody>
         </table>
       </div>
-      <p>That empty paste is the same signal Windows Terminal sends, which is why tools like Claude Code and opencode can attach the screenshot.</p>
+      <p>A terminal can only send text, so the picture never travels through it. The empty paste tells the app that you pasted something, and the app fetches the image from Windows. Windows Terminal sends the same signal.</p>
 
-      <h2>Try it</h2>
-      <ol>
-        <li>Press <kbd>Win+Shift+S</kbd> and capture part of the screen.</li>
-        <li>Start your tool in a Najm tab.</li>
-        <li>Press <kbd>Ctrl+V</kbd>.</li>
-      </ol>
+      <h2>Only a file name or a path shows up</h2>
+      <p>The clipboard holds a file, and the terminal pasted where it is. That happens when you copy <code>screenshot.png</code> in Explorer. There are two ways on:</p>
+      <ul>
+        <li>Keep the path and ask about it. Claude Code opens an image from its path, as in <code>Analyze this image: "C:\Users\you\Pictures\screenshot.png"</code>.</li>
+        <li>Open the picture, copy it from inside the viewer, then press <kbd>Ctrl+V</kbd>. That puts the image itself on the clipboard.</li>
+      </ul>
+
+      <h2>Nothing happens when you paste</h2>
+      <ul>
+        <li><strong>Your config is older than Najm 1.0.22.</strong> Updates never edit your config file. Add this line to <code>%LOCALAPPDATA%\najm\config.ghostty</code> and press <kbd>Ctrl+Shift+,</kbd> to reload:</li>
+      </ul>
+      <div class="code"><pre>keybind = performable:ctrl+v=paste_from_clipboard</pre></div>
+      <ul>
+        <li><strong>Use the app's own key.</strong> Claude Code also pastes an image with <kbd>Alt+V</kbd> on Windows and in WSL. It reads the clipboard by itself, so this works in other terminals too.</li>
+        <li><strong>The app runs on another machine.</strong> Over SSH it cannot see your PC's clipboard. Copy the file across and give the app its path.</li>
+      </ul>
+
+      <h2>Which tools take an image</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Tool</th><th scope="col">From the clipboard</th><th scope="col">From a file</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Claude Code</th><td><kbd>Ctrl+V</kbd> in Najm, or <kbd>Alt+V</kbd></td><td>Write the path in your message</td></tr>
+            <tr><th scope="row">opencode</th><td><kbd>Ctrl+V</kbd> in Najm</td><td>Paste the path</td></tr>
+            <tr><th scope="row">Codex CLI</th><td>Paste into its composer</td><td><code>codex -i screenshot.png "Explain this error"</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Keep Ctrl+V for vim</h2>
+      <p>vim uses <kbd>Ctrl+V</kbd> to select a block. The word <code>performable</code> in the line above means the key reaches the program when there is nothing to paste. If you want vim to get it every time, delete the line and paste with <kbd>Ctrl+Shift+V</kbd>, which always works.</p>
     </div>
   </article>

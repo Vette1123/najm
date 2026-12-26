@@ -52,8 +52,8 @@ merged.
   a Direct3D 11 renderer (beta) takes over.
 - It is a native Win32 app, with real tabs, splits, context menus, per-monitor DPI, IME input,
   jump lists and toasts.
-- One line in your config makes `Ctrl+V` paste the way Windows Terminal does: text, the paths of
-  files copied in Explorer, and images, so tools like
+- `Ctrl+V` pastes the way Windows Terminal does: text, the paths of files copied in Explorer,
+  and images, so tools like
   [Claude Code and opencode can attach screenshots](https://najm.mohamedgado.com/paste-images-claude-code-windows/).
 - It sends no telemetry. Its only network call is the update check against this repo's
   releases, and you can turn that off.
@@ -65,6 +65,8 @@ merged.
 | **Tabs and splits** | `Ctrl+Shift+T` for a new tab, `Ctrl+Shift+\` and `Ctrl+Shift+E` to split, `Alt+Arrow` to move between panes |
 | **Session restore** | Windows, tabs, splits and working directories come back after a restart |
 | **Command palette** | `Ctrl+Shift+P` reaches every action by name |
+| **Command history** | Start typing in cmd, Git Bash or WSL bash and every earlier command that matches is listed under the prompt |
+| **Quick terminal** | A drop-down window on a global hotkey you choose |
 | **Shell picker** | Finds PowerShell 7, Windows PowerShell, cmd, Git Bash and every WSL distro |
 | **Explorer menu** | "Open Najm here" on any folder, or the empty space inside one |
 | **Themes** | Hundreds built in: `najm +list-themes` |
@@ -126,7 +128,12 @@ command     = pwsh
 keybind = performable:ctrl+v=paste_from_clipboard
 ```
 
-Press `Ctrl+Shift+,` to reload. `najm +show-config --default --docs` lists every option.
+A new install already has the `Ctrl+V` line. Updates never edit your config, so add it yourself if
+you installed before 1.0.22.
+
+Press `Ctrl+Shift+,` to reload. `najm +show-config --default --docs` lists every option. The
+[config guide](https://najm.mohamedgado.com/ghostty-config-windows/) has themes, a quake terminal
+and one file for Mac and Windows.
 
 ## Arabic text
 

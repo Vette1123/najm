@@ -10,11 +10,29 @@
           <tbody>
             <tr><th scope="row">Terminal core</th><td>Ghostty's</td><td>Microsoft's own</td></tr>
             <tr><th scope="row">Configuration</th><td>Plain key/value file, also a Settings window</td><td>JSON file and a Settings UI</td></tr>
+            <tr><th scope="row">Arabic and Hebrew</th><td>Right to left, letters joined</td><td>No right-to-left support yet (<a href="https://github.com/microsoft/terminal/issues/538">open request</a>)</td></tr>
+            <tr><th scope="row">Images in the terminal</th><td>Kitty graphics protocol</td><td>Sixel</td></tr>
+            <tr><th scope="row">History under the prompt</th><td>In cmd, Git Bash and WSL bash, and PowerShell's own list</td><td>PowerShell's own list</td></tr>
+            <tr><th scope="row">Processors</th><td>x64</td><td>x64 and ARM64</td></tr>
             <tr><th scope="row">Publisher</th><td>Independent project, self-signed</td><td>Microsoft, trusted by Windows</td></tr>
           </tbody>
         </table>
       </div>
-      <p>If you need a publisher Windows already trusts, stay with Windows Terminal. Najm's self-signed certificate means SmartScreen warns you on first install.</p>
+
+      <h2>Stay with Windows Terminal if</h2>
+      <ul>
+        <li>You need a publisher Windows already trusts. Najm signs its builds with its own certificate, so SmartScreen warns you on first install.</li>
+        <li>Your PC has an ARM processor.</li>
+        <li>You use tools that draw with Sixel. Najm does not draw it.</li>
+      </ul>
+
+      <h2>Try Najm if</h2>
+      <ul>
+        <li>You use Ghostty on a Mac or on Linux and want <a href="{{base}}/ghostty-config-windows/">the same config file</a> on Windows.</li>
+        <li>You read or write Arabic or Hebrew. The <a href="{{base}}/arabic-terminal-windows/">Arabic guide</a> shows what works and where it stops.</li>
+        <li>You want your earlier commands listed as you type in cmd or Git Bash.</li>
+        <li>You move around by keyboard. Quick select copies a path, link or hash without the mouse, and copy mode selects and scrolls with keys.</li>
+      </ul>
 
       <h2>Translate your settings</h2>
       <p>Najm does not import <code>settings.json</code> and never reads it. Copy the lines you use into <code>%LOCALAPPDATA%\najm\config.ghostty</code>:</p>
@@ -31,7 +49,7 @@
             <tr><td><code>padding</code></td><td><code>window-padding-x</code>, <code>window-padding-y</code></td><td></td></tr>
             <tr><td><code>copyOnSelect</code></td><td><code>copy-on-select</code></td><td></td></tr>
             <tr><td><code>cursorShape</code></td><td><code>cursor-style</code></td><td></td></tr>
-            <tr><td><code>historySize</code></td><td><code>scrollback-limit</code></td><td>Najm counts bytes, not lines</td></tr>
+            <tr><td><code>historySize</code></td><td><code>scrollback-limit-lines</code></td><td>Raise <code>scrollback-limit-bytes</code> too if you keep very long histories; the first limit reached wins</td></tr>
             <tr><td><code>initialCols</code>, <code>initialRows</code></td><td><code>window-width</code>, <code>window-height</code></td><td>Set both or neither</td></tr>
             <tr><td><code>backgroundImage</code></td><td><code>background-image</code></td><td></td></tr>
           </tbody>
@@ -39,7 +57,23 @@
       </div>
 
       <h2>Make it feel familiar</h2>
-      <p>Windows Terminal pastes with <code>Ctrl+V</code>. This line does the same in Najm, including copied files and images:</p>
+      <p><kbd>Ctrl+V</kbd> pastes in a new install of Najm as it does in Windows Terminal, copied files and images included. If your Najm config is older than version 1.0.22, add the line yourself:</p>
       <div class="code"><pre>keybind = performable:ctrl+v=paste_from_clipboard</pre></div>
+      <p>For quake mode, bind a global key to the quick terminal:</p>
+      <div class="code"><pre>keybind = global:ctrl+backquote=toggle_quick_terminal</pre></div>
+
+      <h2>Keys you will reach for</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Action</th><th scope="col">Najm</th></tr></thead>
+          <tbody>
+            <tr><td>New tab</td><td><kbd>Ctrl+Shift+T</kbd></td></tr>
+            <tr><td>Split right, split down</td><td><kbd>Ctrl+Shift+\</kbd>, <kbd>Ctrl+Shift+E</kbd></td></tr>
+            <tr><td>Move between panes</td><td><kbd>Alt+Arrow</kbd></td></tr>
+            <tr><td>Command palette</td><td><kbd>Ctrl+Shift+P</kbd></td></tr>
+            <tr><td>Find</td><td><kbd>Ctrl+Shift+F</kbd></td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </article>
