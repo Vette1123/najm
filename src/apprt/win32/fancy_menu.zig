@@ -50,6 +50,8 @@ pub const Icon = enum(u16) {
     inspector = 0xE9D9,
     reset = 0xE72C,
     shell = 0xE756,
+    zoom = 0xE740,
+    lock = 0xE72E,
 };
 const glyph_check: u16 = 0xE73E;
 const glyph_chevron: u16 = 0xE76C;

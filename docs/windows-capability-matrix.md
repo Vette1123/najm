@@ -372,9 +372,7 @@ setting them changes nothing on Windows:
 
 - `background-blur`: no window here can show a blur behind it (see
   [Background blur](#background-blur)).
-- `focus-follows-mouse` and `window-inherit-font-size`: the Win32 runtime
-  has no code for them (a new window or tab does not inherit an adjusted font
-  size).
+- `focus-follows-mouse`: the Win32 runtime has no code for it.
 - `bell-features = border`: accepted and ignored; the other bell features
   are applied (see [Notifications and progress](#notifications-and-progress)).
 - `quick-terminal-space-behavior`: copied into the quick-terminal settings,

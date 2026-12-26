@@ -5628,9 +5628,12 @@ pub const App = struct {
                 return false;
             },
 
-            // The core enforces read-only input. There is no separate chrome
-            // indicator now that the dormant status bar has been removed.
-            .readonly => return self.registry.findSurfaceForTarget(target) != null,
+            // The core enforces read-only input; the mode banner says so.
+            .readonly => {
+                const surface = self.registry.findSurfaceForTarget(target) orelse return false;
+                if (surface.host) |host| try host.refreshModeIndicator();
+                return true;
+            },
 
             .key_sequence => {
                 if (self.registry.findSurfaceForTarget(target)) |surface| {
@@ -6562,6 +6565,11 @@ pub const App = struct {
         return surface;
     }
 
+    /// Another tab that runs what `source` runs, in the same folder.
+    pub fn duplicateTab(self: *App, source: *Surface) !void {
+        _ = try self.createNewTab(source, null, true, true);
+    }
+
     pub fn createNewSplit(
         self: *App,
         source: *Surface,
@@ -6738,7 +6746,7 @@ pub const App = struct {
                 try std.testing.expect(!surface.launched_ssh);
             }
         };
-        _ = try app.createNewTab(&source, null, true, true);
+        try app.duplicateTab(&source);
         try Expect.snapshot(&created[0]);
         // The window's tab takes the pane's live directory.
         try std.testing.expectEqualStrings("C:\\startup", Hook.seen.dir);
