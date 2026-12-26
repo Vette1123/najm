@@ -968,13 +968,22 @@ pub const Surface = struct {
         }
 
         if (app.test_surface_init_stage) |stage| try stage(self, .core_surface) else {
+            const zoomed = inheritedFontSize(app, opts.clone_state_from);
+            var sized = config.*;
+            if (zoomed) |points| sized.@"font-size" = points;
             try self.core_surface.init(
                 app.core_app.alloc,
-                config,
+                &sized,
                 app.core_app,
                 app,
                 self,
             );
+            if (zoomed != null) {
+                // It is zoomed as its source is: Ctrl+0 goes back to the
+                // configured size, and a config reload keeps this one.
+                self.core_surface.config.original_font_size = config.@"font-size";
+                self.core_surface.font_size_adjusted = true;
+            }
             self.core_initialized = true;
             log.debug("surface.init core surface initialized", .{});
             // A pane made behind its tab's focus (a restored layout) was
@@ -4384,6 +4393,48 @@ pub const Surface = struct {
             lParam,
             self.ime_composing,
         );
+    }
+
+    /// The size the pane a new one is opened from was zoomed to, for
+    /// `window-inherit-font-size`. Null is the configured size.
+    fn inheritedFontSize(app: *App, source: ?*const Surface) ?f32 {
+        if (!app.config.@"window-inherit-font-size") return null;
+        if (source) |surface| {
+            return if (surface.core_initialized) zoomedFontSize(&surface.core_surface) else null;
+        }
+        // A new window opens from the terminal in front.
+        return zoomedFontSize(app.core_app.focusedSurface() orelse return null);
+    }
+
+    fn zoomedFontSize(core_surface: *const CoreSurface) ?f32 {
+        return if (core_surface.font_size_adjusted) core_surface.font_size.points else null;
+    }
+
+    test "a new tab starts at the size its source was zoomed to (window-inherit-font-size)" {
+        var core_app: CoreApp = undefined;
+        var app: App = undefined;
+        var host: Host = undefined;
+        var source: Surface = undefined;
+        var session: TestSession = .{};
+        try session.init(.{
+            .core_app = &core_app,
+            .app = &app,
+            .hosts = &.{.{ .storage = &host }},
+            .surfaces = &.{.{ .storage = &source, .host = &host }},
+            .tabs = &.{.{ .host = &host, .surface = &source, .id = 1 }},
+        });
+        defer session.deinit();
+        source.core_initialized = true;
+        defer source.core_initialized = false;
+        source.core_surface.font_size = .{ .points = 20 };
+
+        // Never zoomed: the configured size, whatever it is by now.
+        source.core_surface.font_size_adjusted = false;
+        try std.testing.expectEqual(@as(?f32, null), inheritedFontSize(&app, &source));
+        source.core_surface.font_size_adjusted = true;
+        try std.testing.expectEqual(@as(?f32, 20), inheritedFontSize(&app, &source));
+        app.config.@"window-inherit-font-size" = false;
+        try std.testing.expectEqual(@as(?f32, null), inheritedFontSize(&app, &source));
     }
 
     /// Input for this terminal's program arrived: a key, a click, the wheel,
