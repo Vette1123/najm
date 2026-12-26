@@ -3512,6 +3512,14 @@ pub fn hasSelection(self: *const Surface) bool {
     return self.io.terminal.screens.active.selection != null;
 }
 
+/// Najm: whether `copy_last_command_output` has something to copy.
+pub fn hasCommandOutput(self: *const Surface) bool {
+    self.renderer_state.mutex.lockUncancelable();
+    defer self.renderer_state.mutex.unlock();
+    const screen = self.io.terminal.screens.active;
+    return screen.semantic_command.outputRegion(&screen.pages) == .region;
+}
+
 /// Returns the selected text. This is allocated.
 pub fn selectionString(self: *Surface, alloc: Allocator) !?[:0]const u8 {
     self.renderer_state.mutex.lockUncancelable();

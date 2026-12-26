@@ -7368,6 +7368,7 @@ pub const Host = struct {
             s.key_table_name,
             s.key_table_copy_mode,
             s.key_sequence_active and delay == null,
+            s.core_initialized and s.core_surface.readonly,
             &buf,
         ) else null;
         const same_text = optionalOwnedStringEquals(self.mode_indicator_text, text);
@@ -7386,7 +7387,7 @@ pub const Host = struct {
         };
     }
 
-    fn inputModeText(table: ?[]const u8, copy_mode: bool, sequence: bool, buf: []u8) ?[]const u8 {
+    fn inputModeText(table: ?[]const u8, copy_mode: bool, sequence: bool, read_only: bool, buf: []u8) ?[]const u8 {
         if (table) |name| {
             const is_copy = copy_mode and std.mem.eql(u8, name, "copy_mode");
             const prefix: []const u8 = if (is_copy) "COPY MODE" else if (copy_mode) "COPY MODE; KEY TABLE: " else "KEY TABLE: ";
@@ -7397,15 +7398,19 @@ pub const Host = struct {
             }) catch prefix;
         }
         if (copy_mode) return if (sequence) "COPY MODE; waiting for key" else "COPY MODE";
-        return if (sequence) "KEY SEQUENCE: waiting for key" else null;
+        if (sequence) return "KEY SEQUENCE: waiting for key";
+        // Last: the others end by themselves, this one stays until it is
+        // turned off.
+        return if (read_only) "READ-ONLY: keys do not reach this pane" else null;
     }
 
     test "chrome input mode text keeps nested copy mode and pending sequences" {
         var buf: [512]u8 = undefined;
-        try std.testing.expectEqualStrings("COPY MODE; KEY TABLE: resize", inputModeText("resize", true, false, &buf).?);
-        try std.testing.expectEqualStrings("COPY MODE; waiting for key", inputModeText("copy_mode", true, true, &buf).?);
-        try std.testing.expectEqualStrings("KEY SEQUENCE: waiting for key", inputModeText(null, false, true, &buf).?);
-        try std.testing.expectEqual(@as(?[]const u8, null), inputModeText(null, false, false, &buf));
+        try std.testing.expectEqualStrings("COPY MODE; KEY TABLE: resize", inputModeText("resize", true, false, true, &buf).?);
+        try std.testing.expectEqualStrings("COPY MODE; waiting for key", inputModeText("copy_mode", true, true, false, &buf).?);
+        try std.testing.expectEqualStrings("KEY SEQUENCE: waiting for key", inputModeText(null, false, true, true, &buf).?);
+        try std.testing.expectEqualStrings("READ-ONLY: keys do not reach this pane", inputModeText(null, false, false, true, &buf).?);
+        try std.testing.expectEqual(@as(?[]const u8, null), inputModeText(null, false, false, false, &buf));
     }
 
     test "chrome input mode native banner follows active surface and delayed sequences" {
@@ -7479,6 +7484,16 @@ pub const Host = struct {
         try std.testing.expect(!bannerTestVisible(banner));
         // A queued tick after cancellation must not revive the sequence.
         try host.refreshModeIndicatorAt(1500);
+        try std.testing.expect(!bannerTestVisible(banner));
+        // A read-only pane says so for as long as it is one.
+        second.core_initialized = true;
+        defer second.core_initialized = false;
+        second.core_surface.readonly = true;
+        try host.refreshModeIndicatorAt(1550);
+        try std.testing.expect(bannerTestVisible(banner));
+        try std.testing.expectEqualStrings("READ-ONLY: keys do not reach this pane", bannerUiaName(@ptrCast(&host), 0, &name));
+        second.core_surface.readonly = false;
+        try host.refreshModeIndicatorAt(1560);
         try std.testing.expect(!bannerTestVisible(banner));
         host.active_tab = 0;
         try host.refreshModeIndicatorAt(1600);
@@ -9662,14 +9677,32 @@ pub const Host = struct {
         return fancy_menu.styleFromTheme(&self.app.resolved_theme, self.current_dpi, isHighContrastActive());
     }
 
+    /// What the pane menu's items depend on, read as it opens.
+    const PaneMenuState = struct {
+        selection: bool = false,
+        /// A finished command left output to copy.
+        output: bool = false,
+        split: bool = false,
+        zoomed: bool = false,
+        read_only: bool = false,
+
+        fn of(surface: *Surface) PaneMenuState {
+            if (!surface.core_initialized) return .{};
+            const found = findTabForSurface(surface);
+            return .{
+                .selection = surface.core_surface.hasSelection(),
+                .output = surface.core_surface.hasCommandOutput(),
+                .split = if (found) |value| value.tab.tree.isSplit() else false,
+                .zoomed = if (found) |value| value.tab.tree.zoomed != null else false,
+                .read_only = surface.core_surface.readonly,
+            };
+        }
+    };
+
     pub fn showContextMenu(self: *Host, screen_x: i32, screen_y: i32, origin: fancy_menu.Origin) void {
         const hwnd = self.hwnd orelse return;
 
-        // Check if active surface has a selection
-        const has_selection = if (self.activeSurface()) |s| blk: {
-            if (!s.core_initialized) break :blk false;
-            break :blk s.core_surface.hasSelection();
-        } else false;
+        const pane: PaneMenuState = if (self.activeSurface()) |s| .of(s) else .{};
 
         const split_items = [_]fancy_menu.Item{
             .{ .id = c.CTX_SPLIT_RIGHT, .label = "Split &Right", .icon = .right },
@@ -9678,9 +9711,10 @@ pub const Host = struct {
             .{ .id = c.CTX_SPLIT_UP, .label = "Split &Up", .icon = .up },
         };
         const items = [_]fancy_menu.Item{
-            .{ .id = c.CTX_COPY, .label = "&Copy", .shortcut = "Ctrl+Shift+C", .icon = .copy, .enabled = has_selection },
+            .{ .id = c.CTX_COPY, .label = "&Copy", .shortcut = "Ctrl+Shift+C", .icon = .copy, .enabled = pane.selection },
             .{ .id = c.CTX_PASTE, .label = "&Paste", .shortcut = "Ctrl+Shift+V", .icon = .paste },
             .{ .id = c.CTX_SELECT_ALL, .label = "Select &All", .icon = .select_all },
+            .{ .id = c.CTX_COPY_LAST_OUTPUT, .label = "Copy Last &Output", .icon = .shell, .enabled = pane.output },
             .sep(),
             .{ .id = c.CTX_FIND, .label = "&Find...", .shortcut = "Ctrl+Shift+F", .icon = .find },
             .{ .id = c.CTX_COMMAND_PALETTE, .label = "Co&mmand Palette", .shortcut = "Ctrl+Shift+P", .icon = .command },
@@ -9688,6 +9722,9 @@ pub const Host = struct {
             .{ .id = c.CTX_NEW_TAB, .label = "New &Tab", .icon = .add },
             .{ .label = "&Split", .icon = .split, .submenu = &split_items },
             .{ .id = c.CTX_NEW_WINDOW, .label = "New &Window", .icon = .window },
+            .sep(),
+            .{ .id = c.CTX_ZOOM_PANE, .label = "&Zoom Pane", .icon = .zoom, .enabled = pane.split, .checked = pane.zoomed },
+            .{ .id = c.CTX_READ_ONLY, .label = "&Read-Only", .icon = .lock, .checked = pane.read_only },
         };
 
         // Menu must be owned by top-level host HWND to avoid dismiss bugs
@@ -9720,6 +9757,15 @@ pub const Host = struct {
             },
             c.CTX_SELECT_ALL => {
                 runUiActionOrLog("context menu select all failed", surface.core_surface.performBindingAction(.{ .select_all = {} }));
+            },
+            c.CTX_COPY_LAST_OUTPUT => {
+                runUiActionOrLog("context menu copy last output failed", surface.core_surface.performBindingAction(.{ .copy_last_command_output = {} }));
+            },
+            c.CTX_ZOOM_PANE => {
+                runUiActionOrLog("context menu zoom failed", surface.core_surface.performBindingAction(.{ .toggle_split_zoom = {} }));
+            },
+            c.CTX_READ_ONLY => {
+                runUiActionOrLog("context menu read-only failed", surface.core_surface.performBindingAction(.{ .toggle_readonly = {} }));
             },
             c.CTX_FIND => {
                 runUiActionOrLog("context menu find failed", surface.dockedSearch(.{ .open = "" }));
@@ -9772,6 +9818,7 @@ pub const Host = struct {
         // The only tab closes too: its window goes with it (`tabCloseAction`).
         const items = [_]fancy_menu.Item{
             .{ .id = c.CTX_TAB_RENAME, .label = "Re&name Tab", .icon = .rename },
+            .{ .id = c.CTX_TAB_DUPLICATE, .label = "&Duplicate Tab", .icon = .copy },
             .sep(),
             .{ .id = c.CTX_TAB_MOVE_LEFT, .label = "Move Tab &Left", .icon = .left },
             .{ .id = c.CTX_TAB_MOVE_RIGHT, .label = "Move Tab &Right", .icon = .right },
@@ -9802,6 +9849,11 @@ pub const Host = struct {
             if (surface.core_initialized) switch (@as(usize, @intCast(cmd))) {
                 c.CTX_TAB_RENAME => {
                     runUiActionOrLog("tab context rename failed", surface.promptTitle(.tab));
+                },
+                c.CTX_TAB_DUPLICATE => {
+                    runUiActionOrLog("tab context duplicate failed", live.app.duplicateTab(surface));
+                    // The new tab's terminal has the keyboard, not the strip.
+                    return true;
                 },
                 c.CTX_TAB_CLOSE => {
                     if (tabCloseAction(live.tabs.items.len) == .close_window) {

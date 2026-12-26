@@ -62,7 +62,6 @@ const gtk_only = "Has no effect on Windows: it belongs to the Linux GTK runtime,
 pub const windows_notes = [_]WindowsNote{
     .{ .key = "bell-features", .note = "On Windows, the border feature has no effect; the others work." },
     .{ .key = "focus-follows-mouse", .note = no_effect },
-    .{ .key = "window-inherit-font-size", .note = no_effect ++ " A new window or tab starts with the configured font size." },
     .{ .key = "quick-terminal-space-behavior", .note = no_effect },
     .{ .key = "accent-follow-system", .note = "Retired: it has no effect. The tab strip no longer uses an accent colour; the active tab takes the terminal's background instead. It is kept so a config file that sets it still loads." },
     .{ .key = "window-subtitle", .note = no_effect },
