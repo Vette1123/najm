@@ -187,11 +187,15 @@ export const pages = [
     title: "Paste screenshots into Claude Code on Windows | Najm",
     description:
       "One config line makes Ctrl+V in Najm paste text, copied files and images, so Claude Code and opencode can attach screenshots on Windows.",
-    updated: "2026-10-31",
+    updated: "2026-12-27",
     faq: [
       [
         "Why can't I paste an image into a terminal app on Windows?",
         "A terminal only sends text. An image-aware app has to be told a paste happened so it can read the clipboard itself. Najm sends an empty bracketed paste for that, the way Windows Terminal does.",
+      ],
+      [
+        "Why does Claude Code get only a file name, not the picture?",
+        "The clipboard holds a file, not a picture. An image copied in Explorer pastes as its path. Capture it with Win+Shift+S, or open it and copy the image itself, then press Ctrl+V.",
       ],
     ],
   },
