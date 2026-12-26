@@ -13,6 +13,7 @@ const input = @import("../../input.zig");
 const global = @import("../../global.zig");
 const thread_role = @import("../../sync/thread_role.zig");
 const win32 = @import("../win32.zig");
+const win32_session_persistence = @import("../win32_session_persistence.zig");
 const win32_theme = @import("../win32_theme.zig");
 const win32_types = @import("../win32_types.zig");
 const win32_uia = @import("../win32_uia/mod.zig");
@@ -74,21 +75,18 @@ pub const Store = struct {
             defer alloc.free(root);
             const path = std.fs.path.join(alloc, &.{ root, file.path }) catch continue;
             defer alloc.free(path);
-            const bytes = readFile(alloc, path) orelse continue;
+            const bytes = readFile(alloc, path, max_history_bytes) orelse continue;
             defer alloc.free(bytes);
             self.history.addFile(alloc, bytes) catch return;
         }
         const path = app.localAppDataPath(history_filename) orelse return;
         defer alloc.free(path);
-        const bytes = readFile(alloc, path) orelse return;
+        const bytes = readFile(alloc, path, max_history_bytes) orelse return;
         defer alloc.free(bytes);
         self.history.addFile(alloc, bytes) catch return;
-        if (bytes.len > trim_history_bytes) {
-            const newer = newerHalf(bytes);
-            const file = std.Io.Dir.createFileAbsolute(global.io(), path, .{}) catch return;
-            defer file.close(global.io());
-            file.writeStreamingAll(global.io(), newer) catch |err| log.warn("command history not trimmed err={}", .{err});
-        }
+        const kept = (suggest.tidied(alloc, bytes, trim_history_bytes) catch return) orelse return;
+        defer alloc.free(kept);
+        replaceFile(alloc, path, kept) catch |err| log.warn("command history not tidied err={}", .{err});
     }
 
     /// Keep a command that was just run.
@@ -103,13 +101,25 @@ pub const Store = struct {
     }
 };
 
-fn readFile(alloc: Allocator, path: []const u8) ?[]u8 {
+/// The file's newest `max` bytes, whole lines only.
+fn readFile(alloc: Allocator, path: []const u8, max: u64) ?[]u8 {
     const io = global.io();
     // One attempt: this is the UI thread, and a busy file is only a shorter list.
     const file = sys.dirOpenFileOnce(std.Io.Dir.cwd(), path, .{ .allow_directory = false }) catch return null;
     defer file.close(io);
-    var reader = file.readerStreaming(io, &.{});
-    return reader.interface.allocRemaining(alloc, .limited(max_history_bytes)) catch null;
+    const size = file.length(io) catch return null;
+    const start = size -| max;
+    const bytes = alloc.alloc(u8, @intCast(size - start)) catch return null;
+    defer alloc.free(bytes);
+    const read = file.readPositionalAll(io, bytes, start) catch return null;
+    return alloc.dupe(u8, if (start == 0) bytes[0..read] else suggest.linesAfter(bytes[0..read], 0)) catch null;
+}
+
+/// All of it or none of it: a crash or a full disk leaves the file as it was.
+fn replaceFile(alloc: Allocator, path: []const u8, bytes: []const u8) !void {
+    const temporary = try std.fmt.allocPrint(alloc, "{s}.{d}.tmp", .{ path, sys.GetCurrentProcessId() });
+    defer alloc.free(temporary);
+    try win32_session_persistence.writeFileAtomic(path, temporary, bytes);
 }
 
 fn append(alloc: Allocator, path: []const u8, command: []const u8) !void {
@@ -122,20 +132,37 @@ fn append(alloc: Allocator, path: []const u8, command: []const u8) !void {
     }
     const line = try std.fmt.allocPrint(alloc, "{s}\n", .{command});
     defer alloc.free(line);
-    const file = try std.Io.Dir.createFileAbsolute(io, path, .{ .truncate = false });
+    // Locked: a second Najm process that found the same end would write over
+    // this line.
+    const file = try std.Io.Dir.createFileAbsolute(io, path, .{ .truncate = false, .lock = .exclusive });
     defer file.close(io);
     try file.writePositionalAll(io, line, try file.length(io));
 }
 
-fn newerHalf(bytes: []const u8) []const u8 {
-    const middle = bytes.len / 2;
-    const end = std.mem.indexOfScalarPos(u8, bytes, middle, '\n') orelse return bytes;
-    return bytes[end + 1 ..];
+test "suggest popup: the history file grows by a line, is replaced whole and is read from its end" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", alloc);
+    defer alloc.free(dir);
+    const path = try std.fs.path.join(alloc, &.{ dir, "najm", history_filename });
+    defer alloc.free(path);
+
+    try append(alloc, path, "git log");
+    try append(alloc, path, "git diff");
+    try expectFile(alloc, path, max_history_bytes, "git log\ngit diff\n");
+    // Past the limit the oldest lines go, not the whole history.
+    try expectFile(alloc, path, 12, "git diff\n");
+    try replaceFile(alloc, path, "git diff\n");
+    try append(alloc, path, "git show");
+    try expectFile(alloc, path, max_history_bytes, "git diff\ngit show\n");
 }
 
-test "suggest popup: a long history keeps its newer half, whole lines only" {
-    try std.testing.expectEqualStrings("four\nfive\n", newerHalf("one\ntwo\nthree\nfour\nfive\n"));
-    try std.testing.expectEqualStrings("one", newerHalf("one"));
+fn expectFile(alloc: Allocator, path: []const u8, max: u64, want: []const u8) !void {
+    const bytes = readFile(alloc, path, max) orelse return error.TestExpectedHistory;
+    defer alloc.free(bytes);
+    try std.testing.expectEqualStrings(want, bytes);
 }
 
 /// One window's list. A row is one command; the last line says how many there
@@ -314,7 +341,15 @@ pub fn keyPressed(surface: *Surface, event: input.KeyEvent) bool {
         popup.hide();
         return false;
     }
-    if (popup.dismissed) return false;
+    if (popup.dismissed) {
+        // Esc holds for the line it was pressed on. Nothing typed yet is a
+        // new one: Ctrl+C, or the old one rubbed out.
+        if (!atEmptyLine(surface)) return false;
+        popup.dismissed = false;
+    }
+    // The list is a key behind until the timer: Enter in between belongs to
+    // what is typed, not to the row that was chosen before it.
+    if (popup.selected != null) popup.select(null);
     const hwnd = surface.hwnd orelse return false;
     if (popup.surface != surface) popup.hide();
     popup.surface = surface;
@@ -328,6 +363,13 @@ fn offersList(surface: *Surface) bool {
         surface.core_initialized and
         !surface.core_surface.child_exited and
         !surface.core_surface.shellListsSuggestions();
+}
+
+fn atEmptyLine(surface: *Surface) bool {
+    const alloc = surface.app.core_app.alloc;
+    const typed = (surface.core_surface.typedCommand(alloc) catch return false) orelse return false;
+    defer alloc.free(typed);
+    return std.mem.trim(u8, typed, " ").len == 0;
 }
 
 fn recordTyped(surface: *Surface) void {
@@ -471,10 +513,11 @@ fn show(host: *Host, surface: *Surface, typed: []const u8) !void {
     var pane: RECT = undefined;
     if (sys.GetWindowRect(pane_hwnd, &pane) == 0) return popup.close();
     const cursor = surface.core_surface.cursorRect();
-    const characters: i32 = @intCast(@min(std.unicode.utf8CountCodepoints(typed) catch typed.len, 4096));
+    // Cells, as the grid counts them: a wide letter is two, a mark none.
+    const cells: i32 = @intCast(@min(paint_text.displayWidth(typed), 4096));
     const spot = place(
         pane,
-        pane.left + cursor.left - characters * (cursor.right - cursor.left) - host.scaled(row_padding),
+        pane.left + cursor.left - cells * (cursor.right - cursor.left) - host.scaled(row_padding),
         pane.top + cursor.top,
         pane.top + cursor.bottom,
         .{
@@ -573,7 +616,23 @@ fn accessibleName(ctx: *anyopaque, _: usize, buf: []u8) []const u8 {
     if (!popup.visible or count == 0) return "";
     const index = popup.selected orelse
         return std.fmt.bufPrint(buf, "{d} suggested commands", .{count}) catch "";
-    return std.fmt.bufPrint(buf, "{s}, {d} of {d}", .{ popup.matches.items[index].command, index + 1, count }) catch "";
+    return chosenName(buf, popup.matches.items[index].command, index, count);
+}
+
+/// A command longer than the buffer is read cut short, never left out.
+fn chosenName(buf: []u8, command: []const u8, index: usize, count: usize) []const u8 {
+    var where_buf: [48]u8 = undefined;
+    const where = std.fmt.bufPrint(&where_buf, ", {d} of {d}", .{ index + 1, count }) catch "";
+    const spoken = paint_text.utf8BoundedPrefix(command, buf.len -| where.len);
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ spoken, where }) catch "";
+}
+
+test "suggest popup: a long command is read cut short, on a whole letter" {
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("git log, 1 of 9", chosenName(&buf, "git log", 0, 9));
+    try std.testing.expectEqualStrings("git log , 2 of 9", chosenName(&buf, "git log --oneline", 1, 9));
+    // Seven bytes are left, and each letter takes two.
+    try std.testing.expectEqualStrings("سلا, 3 of 10", chosenName(&buf, "سلام عليكم", 2, 10));
 }
 
 fn windowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT {
@@ -637,6 +696,22 @@ fn listTheme(host: *Host) win32_theme.ThemeColors {
     return win32.terminalPopupTheme(theme, surface.tab_background);
 }
 
+const RowColors = struct { fill: u32, text: u32, matched: u32 };
+
+/// High Contrast's chosen row is the system highlight, and only the system's
+/// highlight text is sure to be read on it.
+fn rowColors(theme: win32_theme.ThemeColors, chosen: bool) RowColors {
+    if (chosen and win32.isHighContrastActive()) {
+        const text = sys.GetSysColor(c.COLOR_HIGHLIGHTTEXT);
+        return .{ .fill = sys.GetSysColor(c.COLOR_HIGHLIGHT), .text = text, .matched = text };
+    }
+    return .{
+        .fill = fancy_menu.highlightColor(theme.overlay_bg, theme.accent, theme.is_dark),
+        .text = theme.text_primary,
+        .matched = theme.accent,
+    };
+}
+
 fn paint(host: *Host, hwnd: HWND, screen: HDC) void {
     var client: RECT = undefined;
     if (sys.GetClientRect(hwnd, &client) == 0) return;
@@ -662,22 +737,23 @@ fn paint(host: *Host, hwnd: HWND, screen: HDC) void {
     const end = @min(popup.top + popup.rows, items.len);
     const typed = std.mem.trimStart(u8, popup.typed orelse "", " ");
     for (items[@min(popup.top, end)..end], popup.top..) |item, index| {
-        if (popup.selected == index) {
+        const chosen = popup.selected == index;
+        const colors = rowColors(theme, chosen);
+        if (chosen) {
             const inset = host.scaled(4);
-            const fill = fancy_menu.highlightColor(theme.overlay_bg, theme.accent, theme.is_dark);
             gdi.drawRoundedRect(hdc, .{
                 .left = inset,
                 .top = row.top,
                 .right = row.right - inset,
                 .bottom = row.bottom,
-            }, fill, fill, host.scaled(4));
+            }, colors.fill, colors.fill, host.scaled(4));
         }
         drawCommand(hdc, item.command, typed, .{
             .left = row.left + pad,
             .top = row.top,
             .right = row.right - pad,
             .bottom = row.bottom,
-        }, theme.text_primary, theme.accent);
+        }, colors.text, colors.matched);
         row.top += row_height;
         row.bottom += row_height;
     }

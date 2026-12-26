@@ -3930,7 +3930,9 @@ pub fn lastCommandString(
 
 /// What is typed at the prompt that is reading a line now, up to the cursor.
 /// Null when no prompt is, or when the cursor is not at the end of the line:
-/// typed text or a shell's own grey suggestion follows it. Needs OSC 133;B.
+/// typed text or a shell's own grey suggestion follows it. Null as well on the
+/// second and later lines of a command, which are no command of their own.
+/// Needs OSC 133;B.
 pub fn promptInputString(self: *Screen, alloc: Allocator) Allocator.Error!?[:0]const u8 {
     if (!self.semanticPromptInputPending()) return null;
     if (self.cursor.semantic_content != .input or self.cursor.pending_wrap) return null;
@@ -3952,6 +3954,21 @@ pub fn promptInputString(self: *Screen, alloc: Allocator) Allocator.Error!?[:0]c
         if (rac.cell.semantic_content != .input) break;
         start = previous;
     }
+
+    // Further rows of a command (a here-document, an open quote) have input in
+    // a row above them, back to the prompt's first. The row's own mark cannot
+    // tell: bash and zsh mark the second row of a two-line prompt as they mark
+    // the prompt of a further line.
+    var above = start;
+    for (0..256) |_| {
+        if (above.rowAndCell().row.semantic_prompt == .prompt) break;
+        above = above.up(1) orelse break;
+        for (above.cells(.all)) |*cell| {
+            if (cell.semantic_content != .input or !cell.hasText()) continue;
+            if (cell.codepoint() != ' ') return null;
+        }
+    }
+
     if (start.eql(cursor)) return try alloc.dupeSentinel(u8, "", 0);
     return try self.selectionString(alloc, .{
         .sel = .init(start, cursor.leftWrap(1).?, false),

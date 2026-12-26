@@ -3760,6 +3760,33 @@ test "promptInputString reads what is typed at the prompt, up to the cursor" {
     }
 }
 
+test "promptInputString reads a two-line prompt, not a command's further lines" {
+    const Case = struct { bytes: []const u8, typed: ?[]const u8 };
+    for ([_]Case{
+        // Starship and the like: the second row carries the same mark as PS2.
+        .{ .bytes = "\x1b]133;P;k=i\x07~/src\r\n\x1b]133;P;k=s\x07$ \x1b]133;B\x07git st", .typed = "git st" },
+        // A here-document's lines are its text, not commands.
+        .{ .bytes = "\x1b]133;P;k=i\x07$ \x1b]133;B\x07cat <<E\r\n\x1b]133;P;k=s\x07> \x1b]133;B\x07my text", .typed = null },
+        // The same under a two-line prompt.
+        .{ .bytes = "\x1b]133;P;k=i\x07~\r\n\x1b]133;P;k=s\x07$ \x1b]133;B\x07cat <<E\r\n\x1b]133;P;k=s\x07> \x1b]133;B\x07text", .typed = null },
+        // A line break inside the shell's own editor has no mark at all.
+        .{ .bytes = "\x1b]133;P;k=i\x07$ \x1b]133;B\x07for x\r\ndo it", .typed = null },
+    }, 0..) |case, i| {
+        var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 20, .rows = 10 });
+        defer t.deinit(testing.allocator);
+        var s: Stream = .init(.{ .allocator = testing.allocator, .handler = .init(&t) });
+        defer s.deinit();
+        s.nextSlice("\x1b]133;A\x07");
+        s.nextSlice(case.bytes);
+        const typed = try t.screens.active.promptInputString(testing.allocator);
+        defer if (typed) |v| testing.allocator.free(v);
+        errdefer std.debug.print("case {}: {?s}\n", .{ i, typed });
+        if (case.typed) |want| {
+            try testing.expectEqualStrings(want, typed orelse return error.TestExpectedInput);
+        } else try testing.expectEqual(null, typed);
+    }
+}
+
 test "semantic prompt fresh line new prompt" {
     var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 10, .rows = 10 });
     defer t.deinit(testing.allocator);
