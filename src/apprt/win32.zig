@@ -13863,6 +13863,9 @@ pub fn hostWindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) cal
                 // button, so the button made at the next show is waited for
                 // the same way.
                 const pos: *const WINDOWPOS = @ptrFromInt(@as(usize, @bitCast(lParam)));
+                // The suggestion list is a window of its own: it does not
+                // follow a move (a drag, or Win+Arrow), so it closes.
+                if (pos.flags & c.SWP_NOMOVE == 0) v.suggest.hide();
                 if (pos.flags & c.SWP_HIDEWINDOW != 0) v.taskbarButtonLost();
                 if (pos.flags & c.SWP_SHOWWINDOW != 0) v.app.syncTaskbarProgressForHost(v.id);
             }
