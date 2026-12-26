@@ -6,7 +6,10 @@ name: Najm CI
 on:
   push:
     branches: [main]
+    # The suite takes 30-40 minutes and reads none of these.
+    paths-ignore: ['lessons/**', 'plans/**', 'docs/**', 'release-notes/**', 'AGENTS.md', 'CONTEXT.md', 'README.md']
   pull_request:
+    paths-ignore: ['lessons/**', 'plans/**', 'docs/**', 'release-notes/**', 'AGENTS.md', 'CONTEXT.md', 'README.md']
   workflow_dispatch:
 
 permissions:
@@ -60,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/najm-bidi-shot.ps1 -Exe "$PWD/zig-out/bin/najm.exe" -OutputDirectory "$env:RUNNER_TEMP/bidi-shots"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'pull_request'
         with:
           name: bidi-shots
@@ -74,7 +77,7 @@ jobs:
         shell: pwsh
         run: ./scripts/najm-suggest-shot.ps1 -Exe "$PWD/zig-out/bin/najm.exe" -OutputDirectory "$env:RUNNER_TEMP/suggest-shots"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && github.event_name == 'pull_request'
         with:
           name: suggest-shots
@@ -89,7 +92,7 @@ jobs:
         shell: pwsh
         run: ./scripts/najm-chrome-shot.ps1 -Exe "$PWD/zig-out/bin/najm.exe" -OutputDirectory "$env:RUNNER_TEMP/chrome-shots"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'pull_request'
         with:
           name: chrome-shots
@@ -119,7 +122,7 @@ jobs:
         shell: pwsh
         run: zig build -Demit-exe=true -Doptimize=ReleaseFast -Dcpu=baseline -Dcustom-shaders=true
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: najm-release-build
           path: zig-out/bin
